@@ -1,5 +1,6 @@
-// The Cortex orb: a WebGL plasma sphere whose colour, motion and size follow
-// the assistant's state and the live audio level (mic or voice).
+// The Cortex "aurora lens": a dark glass lens with ribbons of light in shades
+// of blue that flow through it. The ribbons react to your voice while
+// listening, orbit while thinking, and dance to Cortex's voice while speaking.
 
 const VERT = `
 attribute vec2 aPos;
@@ -7,95 +8,94 @@ varying vec2 vUv;
 void main() { vUv = aPos; gl_Position = vec4(aPos, 0.0, 1.0); }
 `;
 
+const RIBBONS = 5;
+
 const FRAG = `
 precision highp float;
 varying vec2 vUv;
 uniform float uTime;
-uniform float uLevel;   // 0..1 audio level
-uniform float uEnergy;  // 0..1 how "awake" the orb is
-uniform float uSwirl;   // accumulated swirl angle
-uniform float uRings;   // 0..1 listening ripples
-uniform float uWave;    // 0..1 speaking surface waves
-uniform vec3 uColA;
-uniform vec3 uColB;
-uniform vec3 uColC;
+uniform float uLevel;   // 0..1 live audio level
+uniform float uEnergy;  // 0..1 overall brightness / size
+uniform float uAmp;     // base wave height
+uniform float uFreq;    // wave detail
+uniform float uRot;     // accumulated rotation (thinking)
+uniform float uArc;     // accumulated angle of the rim highlight
+uniform float uWarn;    // 0..1 error tint
+uniform vec3 uCols[${RIBBONS}];
 
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float noise(vec2 p) {
-  vec2 i = floor(p), f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
-}
-float fbm(vec2 p) {
-  float v = 0.0, a = 0.5;
-  mat2 r = mat2(0.8, -0.6, 0.6, 0.8);
-  for (int i = 0; i < 5; i++) { v += a * noise(p); p = r * p * 2.03; a *= 0.5; }
-  return v;
-}
+const float PI = 3.14159265;
 
 void main() {
-  vec2 p = vUv;
+  float lensR = 0.70 + 0.05 * uEnergy + 0.08 * uLevel + 0.012 * sin(uTime * 1.4);
+  vec2 p = vUv / lensR;
   float r = length(p);
+
+  // rotate the ribbon field (orbiting while thinking)
+  float c = cos(uRot), s = sin(uRot);
+  vec2 q = mat2(c, -s, s, c) * p;
+
+  // dark glass body with a soft vertical gradient
+  float inside = smoothstep(1.0, 0.975, r);
+  vec3 col = mix(vec3(0.010, 0.020, 0.060), vec3(0.020, 0.055, 0.130), 0.5 - 0.5 * q.y) * inside;
+
+  // ribbons of light
+  float amp = uAmp + 0.55 * uLevel;
+  vec3 light = vec3(0.0);
+  for (int i = 0; i < ${RIBBONS}; i++) {
+    float fi = float(i);
+    float env = pow(max(0.0, 1.0 - q.x * q.x), 1.6);           // pinch at the lens edges
+    float ph = fi * 1.7 + uTime * (0.55 + 0.23 * fi);
+    float y = amp * env * (
+        0.62 * sin(q.x * (uFreq + fi * 0.9) + ph)
+      + 0.38 * sin(q.x * (uFreq * 2.1 - fi * 0.6) - ph * 1.3)) * (0.75 + 0.25 * sin(uTime * 0.8 + fi));
+    y += (fi - 2.0) * 0.045 * (1.0 - uLevel * 0.6);              // fan out a little at rest
+    float d = abs(q.y - y);
+    float w = 0.018 + 0.035 * uEnergy * env + 0.03 * uLevel;
+    float core = exp(-(d * d) / (w * w * 0.35));
+    float glow = exp(-d / (w * 3.0)) * 0.45;
+    light += uCols[i] * (core + glow) * (0.35 + 0.65 * env);
+  }
+  light *= 0.55 + 0.6 * uEnergy + 0.5 * uLevel;
+  col += light * inside;
+
+  // glass rim with a travelling highlight arc
   float ang = atan(p.y, p.x);
-  float t = uTime;
+  float da = abs(mod(ang - uArc + PI, 2.0 * PI) - PI);
+  float arc = exp(-da * da * 2.5);
+  float rim = exp(-abs(r - 1.0) * 55.0);
+  vec3 rimCol = mix(vec3(0.25, 0.55, 1.0), vec3(0.75, 0.95, 1.0), arc);
+  col += rimCol * rim * (0.25 + 0.35 * uEnergy + 0.9 * arc * (0.3 + uEnergy));
 
-  // Radius breathes when idle, swells with the voice, wobbles while speaking.
-  float breathe = 0.015 * sin(t * 1.6);
-  float wob = uWave * uLevel * 0.09 * (sin(ang * 5.0 + t * 7.0) * 0.6 + sin(ang * 9.0 - t * 11.0) * 0.4);
-  float wobN = (noise(vec2(ang * 2.0, t * 1.5)) - 0.5) * 0.06 * uEnergy;
-  float R = 0.46 + 0.07 * uEnergy + breathe + 0.12 * uLevel + wob + wobN;
+  // soft halo outside the lens
+  float halo = exp(-max(0.0, r - 1.0) * 7.0) * (1.0 - inside) * (0.18 + 0.4 * uEnergy + 0.5 * uLevel);
+  col += vec3(0.15, 0.45, 1.0) * halo;
 
-  vec3 col = vec3(0.0);
-  float alpha = 0.0;
+  // error tint
+  col = mix(col, col.bgr * vec3(1.6, 0.5, 0.6), uWarn);
 
-  // ---- core ----
-  if (r < R) {
-    float d = r / R;
-    // fake sphere normal for shading
-    float z = sqrt(max(0.0, 1.0 - d * d));
-    vec2 sp = p / R;
-    float sw = uSwirl;
-    mat2 rot = mat2(cos(sw), -sin(sw), sin(sw), cos(sw));
-    vec2 q = rot * sp * (1.4 + 0.4 * z);
-    float n1 = fbm(q * 1.6 + vec2(t * 0.25, -t * 0.2));
-    float n2 = fbm(q * 2.4 - vec2(n1 * 1.5, t * 0.35));
-    float plasma = smoothstep(0.25, 0.85, n2);
-    vec3 base = mix(uColA, uColB, plasma);
-    base = mix(base, uColC, smoothstep(0.55, 0.95, n1) * 0.7);
-    // inner glow + rim (fresnel) + specular highlight
-    float rim = pow(1.0 - z, 2.2);
-    float spec = pow(max(0.0, dot(normalize(vec3(sp, z)), normalize(vec3(-0.45, 0.55, 0.75)))), 28.0);
-    col = base * (0.35 + 0.75 * z) + uColB * rim * 1.1 + vec3(1.0) * spec * 0.55;
-    col *= 0.75 + 0.5 * uEnergy + 0.6 * uLevel;
-    alpha = smoothstep(R, R - 0.012, r);
-  }
-
-  // ---- outer glow ----
-  float g = exp(-max(0.0, r - R) * (9.0 - 3.0 * uEnergy)) * (0.35 + 0.45 * uEnergy + 0.6 * uLevel);
-  vec3 glowCol = mix(uColA, uColB, 0.5 + 0.5 * sin(ang * 2.0 + t));
-
-  // ---- listening ripples ----
-  float rings = 0.0;
-  if (uRings > 0.0 && r > R) {
-    float w = fract((r - R) * 3.2 - t * 0.9);
-    rings = smoothstep(0.0, 0.08, w) * smoothstep(0.22, 0.08, w) * exp(-(r - R) * 5.0) * uRings * (0.5 + uLevel);
-  }
-
-  vec3 outside = glowCol * (g + rings * 1.4);
-  float outA = clamp(g + rings, 0.0, 1.0) * smoothstep(1.0, 0.82, r);
-  col = mix(outside, col, alpha);
-  float a = max(alpha, outA);
-  gl_FragColor = vec4(col * a, a);
+  float a = clamp(max(inside * 0.92, max(rim * 0.9, halo * 1.2)), 0.0, 1.0);
+  a = max(a, clamp(dot(col, vec3(0.33)), 0.0, 1.0));
+  float edge = smoothstep(1.0, 0.86, length(vUv)); // fade out before the canvas edge
+  gl_FragColor = vec4(col * edge, a * edge);
 }
 `;
 
-// Visual presets per state: colours A/B/C, energy, spin, rings, wave.
+// Shades of blue for the ribbons: ice, cyan, azure, sapphire, periwinkle.
+const BLUES = [
+  [0.70, 0.92, 1.00],
+  [0.20, 0.85, 1.00],
+  [0.15, 0.55, 1.00],
+  [0.10, 0.28, 0.95],
+  [0.45, 0.50, 1.00],
+];
+
+// Per state: energy, amp, freq, rotation speed, arc speed, warn.
 const STATES = {
-  idle:      { a: [0.05, 0.25, 0.55], b: [0.25, 0.75, 1.00], c: [0.55, 0.35, 1.00], energy: 0.15, spin: 0.15, rings: 0.0, wave: 0.0 },
-  listening: { a: [0.00, 0.55, 0.75], b: [0.35, 1.00, 0.95], c: [0.80, 1.00, 1.00], energy: 0.75, spin: 0.35, rings: 1.0, wave: 0.0 },
-  thinking:  { a: [0.30, 0.05, 0.60], b: [0.70, 0.35, 1.00], c: [0.30, 0.85, 1.00], energy: 0.55, spin: 1.80, rings: 0.0, wave: 0.0 },
-  speaking:  { a: [0.10, 0.30, 0.85], b: [0.45, 0.85, 1.00], c: [0.95, 0.55, 1.00], energy: 0.85, spin: 0.55, rings: 0.0, wave: 1.0 },
-  error:     { a: [0.45, 0.02, 0.10], b: [1.00, 0.30, 0.40], c: [1.00, 0.65, 0.40], energy: 0.6, spin: 0.6, rings: 0.0, wave: 0.0 },
+  idle:      { energy: 0.2, amp: 0.09, freq: 2.2, rot: 0.0, arc: 0.5, warn: 0 },
+  listening: { energy: 0.70, amp: 0.10, freq: 3.0, rot: 0.0, arc: 1.6, warn: 0 },
+  thinking:  { energy: 0.50, amp: 0.16, freq: 2.6, rot: 1.6, arc: 5.5, warn: 0 },
+  speaking:  { energy: 0.85, amp: 0.12, freq: 4.2, rot: 0.0, arc: 2.2, warn: 0 },
+  error:     { energy: 0.45, amp: 0.05, freq: 2.0, rot: 0.0, arc: 0.8, warn: 1 },
 };
 
 export class Orb {
@@ -104,9 +104,9 @@ export class Orb {
     this.state = 'idle';
     this.level = 0;
     this.targetLevel = 0;
-    const s = STATES.idle;
-    this.cur = { a: [...s.a], b: [...s.b], c: [...s.c], energy: s.energy, spin: s.spin, rings: s.rings, wave: s.wave };
-    this.swirl = 0;
+    this.cur = { ...STATES.idle };
+    this.rot = 0;
+    this.arc = Math.PI * 0.75;
     this.gl = canvas.getContext('webgl', { premultipliedAlpha: true, alpha: true, antialias: true });
     if (this.gl) {
       try { this.#init(); } catch (err) { console.warn('WebGL orb failed, using 2D orb', err); this.gl = null; }
@@ -148,9 +148,10 @@ export class Orb {
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     this.u = {};
-    for (const n of ['uTime', 'uLevel', 'uEnergy', 'uSwirl', 'uRings', 'uWave', 'uColA', 'uColB', 'uColC']) {
+    for (const n of ['uTime', 'uLevel', 'uEnergy', 'uAmp', 'uFreq', 'uRot', 'uArc', 'uWarn', 'uCols']) {
       this.u[n] = gl.getUniformLocation(prog, n);
     }
+    gl.uniform3fv(this.u.uCols, BLUES.flat());
     gl.clearColor(0, 0, 0, 0);
   }
 
@@ -165,72 +166,88 @@ export class Orb {
     }
   }
 
-  // Simpler orb drawn with Canvas 2D when WebGL is unavailable.
-  #draw2d(t) {
-    const c = this.ctx2d;
-    const { width: W, height: H } = this.canvas;
-    const cx = W / 2, cy = H / 2, half = Math.min(W, H) / 2;
-    const rgb = (v, a = 1) => `rgba(${v.map((x) => Math.round(Math.min(1, x) * 255)).join(',')},${a})`;
-    const { a, b, c: cc, energy, rings, wave } = this.cur;
-    const R = half * (0.46 + 0.07 * energy + 0.015 * Math.sin(t * 1.6) + 0.12 * this.level + wave * this.level * 0.04 * Math.sin(t * 9));
-    c.clearRect(0, 0, W, H);
-    const glow = c.createRadialGradient(cx, cy, R * 0.8, cx, cy, half);
-    glow.addColorStop(0, rgb(b, 0.35 + 0.4 * energy + 0.4 * this.level));
-    glow.addColorStop(1, rgb(a, 0));
-    c.fillStyle = glow;
-    c.fillRect(0, 0, W, H);
-    if (rings > 0.01) {
-      for (let i = 0; i < 3; i++) {
-        const f = (t * 0.9 / 3.2 * 3 + i / 3) % 1;
-        c.strokeStyle = rgb(b, rings * (1 - f) * 0.6);
-        c.lineWidth = 1.5;
-        c.beginPath();
-        c.arc(cx, cy, R + f * (half - R), 0, Math.PI * 2);
-        c.stroke();
-      }
-    }
-    const ang = this.swirl;
-    const core = c.createRadialGradient(cx + Math.cos(ang) * R * 0.35, cy + Math.sin(ang) * R * 0.35, R * 0.05, cx, cy, R);
-    core.addColorStop(0, rgb(cc));
-    core.addColorStop(0.5, rgb(b));
-    core.addColorStop(1, rgb(a));
-    c.fillStyle = core;
-    c.beginPath();
-    c.arc(cx, cy, R, 0, Math.PI * 2);
-    c.fill();
-  }
-
   #frame(now) {
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     const target = STATES[this.state];
     const k = 1 - Math.exp(-dt * 5); // smooth transitions between states
-    for (const key of ['a', 'b', 'c']) for (let i = 0; i < 3; i++) this.cur[key][i] += (target[key][i] - this.cur[key][i]) * k;
-    for (const key of ['energy', 'spin', 'rings', 'wave']) this.cur[key] += (target[key] - this.cur[key]) * k;
-    // fast attack, slower release on the audio level
+    for (const key of Object.keys(target)) this.cur[key] += (target[key] - this.cur[key]) * k;
     const lk = this.targetLevel > this.level ? 1 - Math.exp(-dt * 30) : 1 - Math.exp(-dt * 8);
     this.level += (this.targetLevel - this.level) * lk;
-    this.swirl += dt * this.cur.spin;
+    this.rot += dt * this.cur.rot;
+    this.arc += dt * this.cur.arc;
 
     this.#resize();
     const t = (now - this.start) / 1000;
-    if (!this.gl) {
+    if (this.gl) {
+      const gl = this.gl;
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.uniform1f(this.u.uTime, t);
+      gl.uniform1f(this.u.uLevel, this.level);
+      gl.uniform1f(this.u.uEnergy, this.cur.energy);
+      gl.uniform1f(this.u.uAmp, this.cur.amp);
+      gl.uniform1f(this.u.uFreq, this.cur.freq);
+      gl.uniform1f(this.u.uRot, this.rot);
+      gl.uniform1f(this.u.uArc, this.arc);
+      gl.uniform1f(this.u.uWarn, this.cur.warn);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    } else {
       this.#draw2d(t);
-      requestAnimationFrame((ts) => this.#frame(ts));
-      return;
     }
-    const gl = this.gl;
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.uniform1f(this.u.uTime, t);
-    gl.uniform1f(this.u.uLevel, this.level);
-    gl.uniform1f(this.u.uEnergy, this.cur.energy);
-    gl.uniform1f(this.u.uSwirl, this.swirl);
-    gl.uniform1f(this.u.uRings, this.cur.rings);
-    gl.uniform1f(this.u.uWave, this.cur.wave);
-    gl.uniform3fv(this.u.uColA, this.cur.a);
-    gl.uniform3fv(this.u.uColB, this.cur.b);
-    gl.uniform3fv(this.u.uColC, this.cur.c);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     requestAnimationFrame((ts) => this.#frame(ts));
+  }
+
+  // Same look, simplified, with Canvas 2D (for PCs without WebGL).
+  #draw2d(t) {
+    const c = this.ctx2d;
+    const { width: W, height: H } = this.canvas;
+    const cx = W / 2, cy = H / 2, half = Math.min(W, H) / 2;
+    const { energy, amp, freq, warn } = this.cur;
+    const R = half * (0.70 + 0.05 * energy + 0.08 * this.level);
+    const rgb = (v, a) => {
+      const [r, g, b] = warn > 0.5 ? [v[2], v[1] * 0.5, v[0] * 0.6] : v;
+      return `rgba(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)},${a})`;
+    };
+    c.clearRect(0, 0, W, H);
+    const halo = c.createRadialGradient(cx, cy, R * 0.9, cx, cy, half);
+    halo.addColorStop(0, `rgba(40,115,255,${0.2 + 0.4 * energy})`);
+    halo.addColorStop(1, 'rgba(40,115,255,0)');
+    c.fillStyle = halo;
+    c.fillRect(0, 0, W, H);
+    c.save();
+    c.beginPath();
+    c.arc(cx, cy, R, 0, Math.PI * 2);
+    c.fillStyle = 'rgba(4,10,28,0.92)';
+    c.fill();
+    c.clip();
+    c.translate(cx, cy);
+    c.rotate(this.rot);
+    c.globalCompositeOperation = 'lighter';
+    const a = (amp + 0.55 * this.level) * R;
+    BLUES.forEach((col, i) => {
+      c.beginPath();
+      for (let x = -1; x <= 1.001; x += 0.04) {
+        const env = Math.pow(Math.max(0, 1 - x * x), 1.6);
+        const ph = i * 1.7 + t * (0.55 + 0.23 * i);
+        const y = a * env * (0.62 * Math.sin(x * (freq + i * 0.9) + ph) + 0.38 * Math.sin(x * (freq * 2.1 - i * 0.6) - ph * 1.3))
+          + (i - 2) * 0.045 * R;
+        if (x === -1) c.moveTo(x * R, y); else c.lineTo(x * R, y);
+      }
+      c.strokeStyle = rgb(col, 0.55 + 0.4 * energy);
+      c.lineWidth = Math.max(1.5, R * (0.03 + 0.05 * energy));
+      c.shadowColor = rgb(col, 1);
+      c.shadowBlur = R * 0.25;
+      c.stroke();
+    });
+    c.restore();
+    c.beginPath();
+    c.arc(cx, cy, R, 0, Math.PI * 2);
+    c.strokeStyle = `rgba(120,180,255,${0.35 + 0.4 * energy})`;
+    c.lineWidth = Math.max(1, R * 0.025);
+    c.stroke();
+    c.beginPath();
+    c.arc(cx, cy, R, this.arc - 0.5, this.arc + 0.5);
+    c.strokeStyle = 'rgba(200,240,255,0.9)';
+    c.stroke();
   }
 }

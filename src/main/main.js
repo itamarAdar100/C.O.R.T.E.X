@@ -3,8 +3,9 @@
 import { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, screen, session, shell } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, saveUiState } from './config.js';
-import { CortexAgent } from './agent.js';
+import { loadConfig, saveUiState, saveTopLevel } from './config.js';
+import { Brains, parseModelCommand } from './brains.js';
+import { isHebrew } from './speechText.js';
 import { createComputerServer } from './computer.js';
 import { transcribe, synthesize } from './voice.js';
 import { SentenceChunker } from './speechText.js';
@@ -17,7 +18,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 let cfg;
 let win;
 let tray;
-let agent;
+let brains;
 let computer;
 let panelOpen = false;
 let turn = 0; // increments on every new request / interruption, so stale audio is dropped
@@ -115,7 +116,7 @@ function createTray() {
     { label: `Show / hide text panel (${cfg.hotkeys.togglePanel})`, click: () => setPanel(!panelOpen) },
     { label: `Show / hide Cortex (${cfg.hotkeys.toggleVisible})`, click: toggleVisible },
     { type: 'separator' },
-    { label: 'New conversation', click: () => { interrupt(); agent.newConversation(); send('agent:reset'); } },
+    { label: 'New conversation', click: () => { interrupt(); brains.newConversation(); send('agent:reset'); } },
     { label: 'Open settings folder', click: () => shell.openPath(app.getPath('userData')) },
     { type: 'separator' },
     { label: 'Quit Cortex', click: () => app.quit() },
@@ -134,7 +135,7 @@ function interrupt() {
   turn++;
   chunker = new SentenceChunker();
   ttsChain = Promise.resolve();
-  agent?.stop();
+  brains?.stopAll();
   for (const [, p] of pendingApprovals) p.resolve('deny');
   pendingApprovals.clear();
   send('tts:stop');
@@ -174,6 +175,10 @@ function summarizeInput(toolName, input) {
   return s.length > 400 ? `${s.slice(0, 400)}…` : s;
 }
 
+function saveBrain(id) {
+  saveTopLevel(cfg, { brain: id });
+}
+
 // ---------- IPC ----------
 
 function registerIpc() {
@@ -187,11 +192,11 @@ function registerIpc() {
 
   ipcMain.handle('stt:transcribe', async (_e, { data, mime }) => transcribe(cfg, Buffer.from(data), mime));
 
-  ipcMain.on('agent:send', (_e, text) => {
+  ipcMain.on('agent:send', async (_e, text) => {
     interrupt();
     const myTurn = turn;
     const live = () => myTurn === turn;
-    agent.send(text, {
+    const handlers = {
       onText: (d) => {
         if (!live()) return;
         send('agent:text', d);
@@ -204,11 +209,55 @@ function registerIpc() {
         ttsChain.then(() => live() && send('agent:done', { aborted: !!r.aborted }));
       },
       onError: (err) => live() && send('agent:error', { message: err.message }),
-    });
+    };
+
+    // "switch to qwen" / "תעבור לקלוד" / "/model gemma" are handled here, not by a model.
+    const cmd = parseModelCommand(text);
+    if (cmd && (cmd.kind === 'list' || cmd.query.split(/\s+/).length <= 4)) {
+      const he = isHebrew(text);
+      if (cmd.kind === 'list') {
+        const { installed } = await brains.refresh();
+        const names = brains.models.map((m) => (m.id === brains.active.id ? `${m.label} (${he ? 'פעיל' : 'active'})` : m.label));
+        let reply = he ? `המודלים הזמינים: ${names.join(', ')}.` : `Available models: ${names.join(', ')}.`;
+        if (!installed.length) reply += he ? ' אולמה לא פועל כרגע, אז רק קלוד זמין.' : ' Ollama is not running right now, so only Claude is available.';
+        handlers.onText(reply);
+        handlers.onDone({ text: reply });
+        send('brain:changed', brains.info());
+        return;
+      }
+      const m = await brains.switchTo(cmd.query);
+      if (m && live()) {
+        saveBrain(m.id);
+        const reply = he ? `עברתי ל-${m.label}.` : `Switched to ${m.label}.`;
+        handlers.onText(reply);
+        handlers.onDone({ text: reply });
+        send('brain:changed', brains.info());
+        return;
+      }
+      // Not a known model: treat it as a normal request.
+    }
+    brains.current.send(text, handlers);
+  });
+
+  ipcMain.handle('brain:list', async () => {
+    await brains.refresh();
+    return brains.info();
+  });
+  ipcMain.handle('brain:set', async (_e, id) => {
+    interrupt();
+    const m = brains.models.find((x) => x.id === id);
+    if (m) {
+      brains.stopAll();
+      brains.active = m;
+      saveBrain(m.id);
+    }
+    const info = brains.info();
+    send('brain:changed', info);
+    return info;
   });
 
   ipcMain.on('agent:stop', () => interrupt());
-  ipcMain.on('agent:new', () => { interrupt(); agent.newConversation(); });
+  ipcMain.on('agent:new', () => { interrupt(); brains.newConversation(); });
 
   ipcMain.on('approval:answer', (_e, { id, answer }) => {
     const p = pendingApprovals.get(id);
@@ -242,7 +291,8 @@ app.whenReady().then(() => {
     beforeShot: async () => { win?.setOpacity(0); await new Promise((r) => setTimeout(r, 120)); },
     afterShot: async () => { win?.setOpacity(1); },
   });
-  agent = new CortexAgent(cfg, { computerServer: computer.server, askApproval });
+  brains = new Brains(cfg, { computerTools: computer.tools, computerServer: computer.server, askApproval });
+  brains.refresh();
 
   registerIpc();
   createWindow();

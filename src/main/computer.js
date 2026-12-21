@@ -137,5 +137,6 @@ export function createComputerServer({ beforeShot, afterShot } = {}) {
     tools,
   });
 
-  return { server, dispose: () => input.dispose() };
+  // `tools` is also used directly by the open-source (Ollama) brain.
+  return { server, tools, dispose: () => input.dispose() };
 }

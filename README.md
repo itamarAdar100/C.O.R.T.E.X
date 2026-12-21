@@ -1,12 +1,13 @@
 # C.O.R.T.E.X
 
-**Contextual Orchestration, Reasoning & Task EXecution**: a small glowing orb that floats on top of your Windows 11 screen. Talk to it in Hebrew or English, and it answers out loud. The brain is Claude Code, so it can use your files and terminal, search the web, see and control your screen, connect to MCP servers, and hand work to sub-agents.
+**Contextual Orchestration, Reasoning & Task EXecution**: a small glowing "aurora lens" that floats on top of your Windows 11 screen. Talk to it in Hebrew or English, and it answers out loud. The brain is Claude Code, so it can use your files and terminal, search the web, see and control your screen, connect to MCP servers, and hand work to sub-agents.
 
-![Orb states](docs/orb-states.png)
+![Cortex states](docs/orb-states.png)
 
 ## What it does
 
-- **Tiny orb, always on top.** It breathes when idle, ripples while listening, swirls while thinking, and pulses with its voice while speaking. You can drag it anywhere.
+- **Tiny, always on top.** A dark glass lens with ribbons of light in shades of blue. The ribbons drift when it's idle, follow your voice while it listens, orbit while it thinks, and dance to its own voice while it speaks. You can drag it anywhere.
+- **Switch brains: Claude or free open-source models.** Say *"switch to Qwen"* / *"תעבור לקלוד"*, type `/model gemma`, or pick one in the panel. Open-source models run free on your PC through [Ollama](https://ollama.com). They can control the screen, and they hand big jobs to Claude Code through a `claude_code` tool.
 - **Voice in, voice out, Hebrew and English.** It answers in the language you spoke, and each sentence is read aloud as soon as Claude writes it.
 - **Text when you want it.** Right-click the orb (or press `Ctrl+Alt+T`) to open a panel with the live transcript and a typing box. Close it and you're back to the dot.
 - **Claude Code inside.** It runs on the Claude Agent SDK, so it gets the same tools as Claude Code: files, terminal, web search and fetch, MCP servers and sub-agents.
@@ -17,7 +18,7 @@
 
 | Part | Default (free) | Paid upgrade (one setting) |
 |---|---|---|
-| Brain | Your **Claude subscription** through Claude Code's login | `claude.useApiKey: true` + `ANTHROPIC_API_KEY` |
+| Brain | Your **Claude subscription** through Claude Code's login, or **free local models** in Ollama | `claude.useApiKey: true` + `ANTHROPIC_API_KEY` |
 | Speech to text | **Local Whisper** on your PC (private, offline after a one-time ~1 GB download), or **Groq's free tier** if you add a free `GROQ_API_KEY` | `stt.provider: "openai"` or `"elevenlabs"` |
 | Text to speech | **Microsoft Edge neural voices** (Avri / Hila for Hebrew), with a fallback to the built-in Windows voices | `tts.provider: "openai"` or `"elevenlabs"` |
 
@@ -38,7 +39,12 @@ Even if `ANTHROPIC_API_KEY` is set on your PC, Cortex ignores it by default, so 
    npm install
    ```
 4. *(Optional, free, recommended)* Create a Groq key at https://console.groq.com/keys, copy `.env.example` to `.env`, and paste it as `GROQ_API_KEY`. Speech recognition gets faster, and the large local model is never downloaded.
-5. **Run it:**
+5. *(Optional, free)* **Open-source models:** install [Ollama](https://ollama.com), then pull a model that supports tools, for example:
+   ```powershell
+   ollama pull qwen3:8b      # good all-rounder with tool use
+   ollama pull gemma3:12b    # stronger Hebrew, chat only (no tools)
+   ```
+6. **Run it:**
    ```powershell
    npm start
    ```
@@ -55,6 +61,7 @@ Even if `ANTHROPIC_API_KEY` is set on your PC, Cortex ignores it by default, so 
 | Mute the voice | 🔊 button in the panel. |
 | New conversation | ＋ button in the panel, or the tray menu. |
 | Move it | Drag the orb. The position is remembered. |
+| Switch model | Say "switch to Qwen" / "תעבור לקלוד", type `/model <name>` (`/model` alone lists them), or use the panel's dropdown. |
 
 Things to try: *"What's on my screen?"*, *"פתח את ספוטיפיי"*, *"Summarize the PDF in my Downloads folder"*, *"תכתוב לי סקריפט פייתון שמשנה שמות לתמונות בתיקייה הזו"*.
 
@@ -64,7 +71,8 @@ Settings live in `%APPDATA%\cortex\config.json` (tray menu > **Open settings fol
 
 - **Connect MCP servers:** add them under `claude.mcpServers`, in the same shape as Claude Code's `.mcp.json`. MCP servers you already set up in Claude Code (user settings) load too.
 - **Sub-agents:** define them under `claude.agents`. One example agent, `researcher`, is included.
-- **Model / speed:** `claude.model` (default `claude-opus-5-5`) and `claude.effort` (`low` answers faster).
+- **Models list:** `models` holds the brains with their spoken nicknames (`aliases`), and `brain` is the active one. Any model installed in Ollama shows up automatically.
+- **Claude model / speed:** `claude.model` (default `claude-opus-5-5`) and `claude.effort` (`low` answers faster).
 - **Approvals:** `claude.approvalMode: "auto"` turns off the prompts. Only do that if you fully trust what you ask it to do.
 - **Voices:** `tts.edgeVoiceHebrew` (`he-IL-AvriNeural` or `he-IL-HilaNeural`) and `tts.edgeVoiceEnglish`.
 - **Smaller local speech model:** `stt.localModel: "onnx-community/whisper-small"` is faster on weak PCs, with lower Hebrew accuracy.
@@ -85,11 +93,13 @@ I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech
 |---|---|
 | `src/main/main.js` | Electron main process: orb window, tray, hotkeys, IPC |
 | `src/main/agent.js` | Claude Agent SDK session, approvals, streaming |
+| `src/main/brains.js` | Model list, switching, and "switch to …" command parsing (English and Hebrew) |
+| `src/main/localAgent.js` | Open-source brain: Ollama chat with tools, plus a `claude_code` hand-off tool |
 | `src/main/computer.js` | In-process MCP server: screenshot, click, type, keys, scroll, drag, open |
 | `src/main/winInput.js` | Mouse and keyboard through a persistent PowerShell helper (no native modules) |
 | `src/main/voice.js` | Speech-to-text (Groq / OpenAI / ElevenLabs) and text-to-speech (Edge / Windows / OpenAI / ElevenLabs) |
 | `src/main/speechText.js` | Splits Claude's streamed text into speakable sentences and skips code |
-| `src/renderer/orb.js` | WebGL orb shader, with a Canvas 2D fallback |
+| `src/renderer/orb.js` | WebGL "aurora lens" shader, with a Canvas 2D fallback |
 | `src/renderer/app.js` | Mic recording, silence detection, playback queue, panel |
 | `src/renderer/stt-worker.js` | Local Whisper (transformers.js, WebGPU or CPU) |
 
@@ -106,4 +116,5 @@ npm run check   # syntax check of the main process
 - Screen control works on the **primary monitor** only.
 - The free Edge voices use an unofficial Microsoft endpoint. If it stops working, Cortex falls back to the built-in Windows voices. For Hebrew there, install the Hebrew speech pack (Settings > Time & language > Speech).
 - The local Whisper model downloads once, on first use (about 1 GB). On PCs without a decent GPU, use Groq or `whisper-small`.
+- Small open-source models are much weaker than Claude, especially in Hebrew and with screen control. Each brain keeps its own conversation history.
 - There's no wake word yet. Use the hotkey or click the orb.

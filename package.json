@@ -7,7 +7,7 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
-    "check": "node --check src/main/main.js && node --check src/main/agent.js && node --check src/main/voice.js && node --check src/main/computer.js && node --check src/main/winInput.js && node --check src/main/config.js && node --check src/main/speechText.js",
+    "check": "node --check src/main/brains.js && node --check src/main/localAgent.js && node --check src/main/main.js && node --check src/main/agent.js && node --check src/main/voice.js && node --check src/main/computer.js && node --check src/main/winInput.js && node --check src/main/config.js && node --check src/main/speechText.js",
     "test": "node --test test/*.test.js"
   },
   "keywords": [

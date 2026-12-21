@@ -11,6 +11,7 @@
   <section id="panel" class="panel hidden" aria-label="Cortex conversation">
     <header class="panel-head">
       <div class="brand"><span class="dot"></span>C.O.R.T.E.X</div>
+      <select id="model" class="model-select" title="Model (or say &quot;switch to qwen&quot; / type /model)"></select>
       <div class="head-actions">
         <button id="btn-speak" class="icon-btn" title="Read replies aloud">🔊</button>
         <button id="btn-new" class="icon-btn" title="New conversation">＋</button>
@@ -18,7 +19,7 @@
       </div>
     </header>
     <div id="messages" class="messages">
-      <div class="hint">Click the orb or press <kbd id="hint-key">Ctrl+Alt+Space</kbd> and talk. Hebrew or English. Right-click the orb to show or hide this panel.</div>
+      <div class="hint">Click the orb or press <kbd id="hint-key">Ctrl+Alt+Space</kbd> and talk. Hebrew or English. Right-click the orb to show or hide this panel. Switch models by saying “switch to Qwen” / “תעבור לקלוד”, or type <kbd>/model</kbd>.</div>
     </div>
     <form id="composer" class="composer">
       <textarea id="input" rows="1" dir="auto" placeholder="Type to Cortex… / כתוב לקורטקס…"></textarea>

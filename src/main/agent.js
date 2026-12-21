@@ -2,7 +2,7 @@
 // screen-control tools, your MCP servers and your sub-agents.
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
-const VOICE_PROMPT = `
+export const VOICE_PROMPT = `
 You are Cortex (C.O.R.T.E.X - Contextual Orchestration, Reasoning & Task EXecution), a personal assistant
 living as a small orb on the user's Windows 11 PC. The user usually talks to you by voice and hears your
 reply through text-to-speech; they can also open a panel to read it.
@@ -59,6 +59,18 @@ export class CortexAgent {
     if (answer === 'always') this.sessionAllow.add(toolName);
     if (answer === 'allow' || answer === 'always') return { behavior: 'allow', updatedInput: input };
     return { behavior: 'deny', message: 'The user declined this action.' };
+  }
+
+  // Runs one task to completion and returns Claude's final text (used when an
+  // open-source model hands a job to Claude Code).
+  runTask(task, signal) {
+    return new Promise((resolve, reject) => {
+      signal?.addEventListener('abort', () => this.stop());
+      this.send(task, {
+        onDone: (r) => resolve(r.text || '(no answer)'),
+        onError: reject,
+      });
+    });
   }
 
   // Sends one user message. Handlers: onText(delta), onTool({name, input}), onDone({text, aborted}), onError(err).

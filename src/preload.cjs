@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('cortex', {
   drag: (dx, dy) => ipcRenderer.send('ui:drag', { dx, dy }),
   dragEnd: () => ipcRenderer.send('ui:dragEnd'),
   hide: () => ipcRenderer.send('ui:hide'),
+  listBrains: () => ipcRenderer.invoke('brain:list'),
+  setBrain: (id) => ipcRenderer.invoke('brain:set', id),
 
   onText: on('agent:text'),
   onTool: on('agent:tool'),
@@ -30,4 +32,5 @@ contextBridge.exposeInMainWorld('cortex', {
   onApproval: on('approval:request'),
   onTalkHotkey: on('hotkey:talk'),
   onPanelState: on('panel:state'),
+  onBrainChanged: on('brain:changed'),
 });

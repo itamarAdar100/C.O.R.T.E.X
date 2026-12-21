@@ -41,6 +41,19 @@ export const DEFAULTS = {
     windowsVoiceHebrew: '', // empty = first installed Hebrew voice (needs the Hebrew speech pack)
   },
 
+  // Brains you can switch between by voice ("switch to qwen" / "תעבור לקלוד"),
+  // by typing "/model qwen", or from the panel. Any model installed in Ollama
+  // can also be picked by its name, e.g. "/model mistral".
+  brain: 'claude',
+  models: [
+    { id: 'claude', label: 'Claude', type: 'claude', aliases: ['claude', 'קלוד', 'cloud'] },
+    { id: 'qwen', label: 'Qwen 3', type: 'ollama', model: 'qwen3:8b', aliases: ['qwen', 'קוון', 'קווין', 'queen'] },
+    { id: 'gemma', label: 'Gemma 3', type: 'ollama', model: 'gemma3:12b', aliases: ['gemma', 'גמה', "ג'מה", 'ג׳מה'] },
+    { id: 'llama', label: 'Llama 3.2', type: 'ollama', model: 'llama3.2', aliases: ['llama', 'לאמה', 'יאמה'] },
+  ],
+  // Free local models. Install from https://ollama.com, then e.g. "ollama pull qwen3:8b".
+  ollama: { baseUrl: 'http://localhost:11434' },
+
   claude: {
     model: 'claude-opus-5-5',
     effort: 'medium', // 'low' answers faster, 'high' thinks harder
@@ -141,4 +154,15 @@ export function saveUiState(cfg, patch) {
   fs.mkdirSync(path.dirname(cfg.configPath), { recursive: true });
   fs.writeFileSync(cfg.configPath, JSON.stringify(fileCfg, null, 2));
   Object.assign(cfg.ui, patch);
+}
+
+export function saveTopLevel(cfg, patch) {
+  let fileCfg = {};
+  try {
+    if (fs.existsSync(cfg.configPath)) fileCfg = JSON.parse(fs.readFileSync(cfg.configPath, 'utf8'));
+  } catch { /* keep empty */ }
+  Object.assign(fileCfg, patch);
+  fs.mkdirSync(path.dirname(cfg.configPath), { recursive: true });
+  fs.writeFileSync(cfg.configPath, JSON.stringify(fileCfg, null, 2));
+  Object.assign(cfg, patch);
 }

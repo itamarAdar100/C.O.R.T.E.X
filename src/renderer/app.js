@@ -131,7 +131,10 @@ api.onError(({ message, soft }) => {
   addError(message);
   if (soft) return; // e.g. one sentence failed to speak; the reply continues
   agentDone = true;
-  currentBubble?.classList.remove('typing');
+  if (currentBubble) {
+    currentBubble.classList.remove('typing');
+    if (!currentText.trim()) currentBubble.remove();
+  }
   currentBubble = null;
   flashError();
 });
@@ -464,6 +467,28 @@ ui.input.addEventListener('input', () => {
   ui.input.style.height = `${Math.min(120, ui.input.scrollHeight)}px`;
 });
 
+// ---------- Model picker ----------
+
+const modelSel = $('model');
+let activeLabel = '';
+function showBrains(info) {
+  modelSel.innerHTML = '';
+  for (const m of info.models) {
+    const o = document.createElement('option');
+    o.value = m.id;
+    o.textContent = m.type === 'claude' ? `${m.label} ☁` : `${m.label} ⌂`;
+    if (m.id === info.active) {
+      o.selected = true;
+      activeLabel = m.label;
+    }
+    modelSel.appendChild(o);
+  }
+  $('orb-wrap').title = `${activeLabel} · Click: talk / stop · Right-click: text panel · Drag: move`;
+}
+modelSel.addEventListener('focus', async () => showBrains(await api.listBrains()));
+modelSel.addEventListener('change', async () => showBrains(await api.setBrain(modelSel.value)));
+api.onBrainChanged(showBrains);
+
 // ---------- Start ----------
 
 (async () => {
@@ -472,6 +497,7 @@ ui.input.addEventListener('input', () => {
   speak = cfg.ui.speakReplies;
   ui.speakBtn.classList.toggle('off', !speak);
   ui.speakBtn.textContent = speak ? '🔊' : '🔇';
+  showBrains(await api.listBrains());
   $('hint-key').textContent = cfg.hotkeys.talk.replace('Control', 'Ctrl');
   // Warm up the local speech model in the background so the first command is fast.
   if (cfg.stt.provider === 'local') getWorker().postMessage({ type: 'preload', model: cfg.stt.localModel });
