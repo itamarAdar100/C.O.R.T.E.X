@@ -21,6 +21,9 @@ contextBridge.exposeInMainWorld('cortex', {
   hide: () => ipcRenderer.send('ui:hide'),
   listBrains: () => ipcRenderer.invoke('brain:list'),
   setBrain: (id) => ipcRenderer.invoke('brain:set', id),
+  listProjects: () => ipcRenderer.invoke('project:list'),
+  setProject: (id) => ipcRenderer.invoke('project:set', id),
+  openProjectFolder: () => ipcRenderer.send('project:openFolder'),
 
   onText: on('agent:text'),
   onTool: on('agent:tool'),
@@ -33,4 +36,5 @@ contextBridge.exposeInMainWorld('cortex', {
   onTalkHotkey: on('hotkey:talk'),
   onPanelState: on('panel:state'),
   onBrainChanged: on('brain:changed'),
+  onProjectChanged: on('project:changed'),
 });

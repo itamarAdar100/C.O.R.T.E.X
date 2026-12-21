@@ -4,12 +4,12 @@
 import { desktopCapturer, screen, clipboard, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import { z } from 'zod';
-import { tool, createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
+import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { WinInput } from './winInput.js';
 
 const MAX_SHOT_WIDTH = 1366;
 
-export function createComputerServer({ beforeShot, afterShot } = {}) {
+export function createComputerTools({ beforeShot, afterShot } = {}) {
   const input = new WinInput();
   let lastScale = null; // physical pixels per screenshot pixel
 
@@ -128,15 +128,6 @@ export function createComputerServer({ beforeShot, afterShot } = {}) {
     }),
   ];
 
-  const server = createSdkMcpServer({
-    name: 'cortex',
-    version: '0.1.0',
-    instructions:
-      'Screen control for the user\'s Windows PC. Always take a screenshot first, act, then take another screenshot to verify. ' +
-      'Coordinates are in the pixel space of the most recent screenshot.',
-    tools,
-  });
-
-  // `tools` is also used directly by the open-source (Ollama) brain.
-  return { server, tools, dispose: () => input.dispose() };
+  // Bundled into Cortex's MCP server in main.js; also used directly by open-source brains.
+  return { tools, dispose: () => input.dispose() };
 }

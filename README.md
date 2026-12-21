@@ -7,6 +7,13 @@
 ## What it does
 
 - **Tiny, always on top.** A dark glass lens with ribbons of light in shades of blue. The ribbons drift when it's idle, follow your voice while it listens, orbit while it thinks, and dance to its own voice while it speaks. You can drag it anywhere.
+- **Memory, like Claude's.** It remembers you across conversations: your preferences, people, and decisions. That works with every model. Say *"remember that…"* / *"תזכור ש…"*, or just talk and it saves what matters. Memory is plain Markdown you can open and edit (tray menu > **Open memory file**).
+- **Projects.** Say *"create a new project called…"* / *"צור פרויקט חדש בשם…"*, type `/project new …`, or let Cortex suggest one. Each project is a folder in `Documents\Cortex Projects` with everything an AI needs:
+  - instructions (`CLAUDE.md`) and its own memory
+  - Claude Code settings, an MCP config, and two sub-agents (researcher, planner)
+  - notes, a decisions log, and a git repo
+
+  Open a project and Cortex works inside it. You can also open the same folder in Claude Code, and it picks up the same instructions and memory.
 - **Switch brains: Claude or free open-source models.** Say *"switch to Qwen"* / *"תעבור לקלוד"*, type `/model gemma`, or pick one in the panel. Open-source models run free on your PC through [Ollama](https://ollama.com). They can control the screen, and they hand big jobs to Claude Code through a `claude_code` tool.
 - **Voice in, voice out, Hebrew and English.** It answers in the language you spoke, and each sentence is read aloud as soon as Claude writes it.
 - **Text when you want it.** Right-click the orb (or press `Ctrl+Alt+T`) to open a panel with the live transcript and a typing box. Close it and you're back to the dot.
@@ -61,6 +68,8 @@ Even if `ANTHROPIC_API_KEY` is set on your PC, Cortex ignores it by default, so 
 | Mute the voice | 🔊 button in the panel. |
 | New conversation | ＋ button in the panel, or the tray menu. |
 | Move it | Drag the orb. The position is remembered. |
+| Projects | "create a new project called …", "open project …", "list my projects", "close the project" (Hebrew works too), `/project new <name>`, `/project <name>`, `/projects`, or the 📁 dropdown in the panel. |
+| Memory | "remember that …" / "תזכור ש…". Ask "what do you remember about me?" to check, or "forget …" to delete. |
 | Switch model | Say "switch to Qwen" / "תעבור לקלוד", type `/model <name>` (`/model` alone lists them), or use the panel's dropdown. |
 
 Things to try: *"What's on my screen?"*, *"פתח את ספוטיפיי"*, *"Summarize the PDF in my Downloads folder"*, *"תכתוב לי סקריפט פייתון שמשנה שמות לתמונות בתיקייה הזו"*.
@@ -93,6 +102,8 @@ I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech
 |---|---|
 | `src/main/main.js` | Electron main process: orb window, tray, hotkeys, IPC |
 | `src/main/agent.js` | Claude Agent SDK session, approvals, streaming |
+| `src/main/memory.js` | Long-term memory (global + per project) and its tools |
+| `src/main/projects.js` | Project folders (full Claude Code projects), commands and tools |
 | `src/main/brains.js` | Model list, switching, and "switch to …" command parsing (English and Hebrew) |
 | `src/main/localAgent.js` | Open-source brain: Ollama chat with tools, plus a `claude_code` hand-off tool |
 | `src/main/computer.js` | In-process MCP server: screenshot, click, type, keys, scroll, drag, open |
@@ -116,5 +127,6 @@ npm run check   # syntax check of the main process
 - Screen control works on the **primary monitor** only.
 - The free Edge voices use an unofficial Microsoft endpoint. If it stops working, Cortex falls back to the built-in Windows voices. For Hebrew there, install the Hebrew speech pack (Settings > Time & language > Speech).
 - The local Whisper model downloads once, on first use (about 1 GB). On PCs without a decent GPU, use Groq or `whisper-small`.
+- **Claude Projects on claude.ai:** I couldn't find a public API for creating claude.ai Projects, so Cortex can't make one there automatically. Cortex projects are Claude Code projects instead: the same idea (instructions, memory, files), on your PC, for free.
 - Small open-source models are much weaker than Claude, especially in Hebrew and with screen control. Each brain keeps its own conversation history.
 - There's no wake word yet. Use the hotkey or click the orb.

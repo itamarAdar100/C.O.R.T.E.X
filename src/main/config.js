@@ -54,6 +54,10 @@ export const DEFAULTS = {
   // Free local models. Install from https://ollama.com, then e.g. "ollama pull qwen3:8b".
   ollama: { baseUrl: 'http://localhost:11434' },
 
+  // Projects: each is a folder that is a full Claude Code project. Empty root = Documents\Cortex Projects.
+  project: null, // the open project's id (remembered)
+  projects: { root: '' },
+
   claude: {
     model: 'claude-opus-5-5',
     effort: 'medium', // 'low' answers faster, 'high' thinks harder
@@ -69,6 +73,8 @@ export const DEFAULTS = {
     autoAllowTools: [
       'Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'TodoWrite',
       'mcp__cortex__screenshot', 'mcp__cortex__screen_info',
+      'mcp__cortex__memory_save', 'mcp__cortex__memory_search', 'mcp__cortex__memory_forget',
+      'mcp__cortex__project_create', 'mcp__cortex__project_open', 'mcp__cortex__project_list',
     ],
     // Extra MCP servers, same shape as Claude Code's .mcp.json "mcpServers".
     mcpServers: {},
@@ -115,7 +121,7 @@ function deepMerge(base, extra) {
   return out;
 }
 
-export function loadConfig({ userDataDir, appDir }) {
+export function loadConfig({ userDataDir, appDir, documentsDir }) {
   // .env next to the app, then in the user data folder (the latter wins).
   for (const p of [path.join(appDir, '.env'), path.join(userDataDir, '.env')]) {
     if (fs.existsSync(p)) dotenv.config({ path: p, override: true, quiet: true });
@@ -132,6 +138,7 @@ export function loadConfig({ userDataDir, appDir }) {
   }
   const cfg = deepMerge(DEFAULTS, fileCfg);
   if (!cfg.claude.workspace) cfg.claude.workspace = os.homedir();
+  if (!cfg.projects.root) cfg.projects.root = path.join(documentsDir || path.join(os.homedir(), 'Documents'), 'Cortex Projects');
 
   cfg.keys = {
     groq: process.env.GROQ_API_KEY || '',

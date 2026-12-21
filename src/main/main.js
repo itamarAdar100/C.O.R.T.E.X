@@ -6,7 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig, saveUiState, saveTopLevel } from './config.js';
 import { Brains, parseModelCommand } from './brains.js';
 import { isHebrew } from './speechText.js';
-import { createComputerServer } from './computer.js';
+import { createComputerTools } from './computer.js';
+import { MemoryStore, memoryTools } from './memory.js';
+import { ProjectManager, projectTools, parseProjectCommand, parseRemember } from './projects.js';
+import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { transcribe, synthesize } from './voice.js';
 import { SentenceChunker } from './speechText.js';
 
@@ -20,6 +23,8 @@ let win;
 let tray;
 let brains;
 let computer;
+let projects;
+let memory;
 let panelOpen = false;
 let turn = 0; // increments on every new request / interruption, so stale audio is dropped
 let ttsChain = Promise.resolve();
@@ -118,6 +123,8 @@ function createTray() {
     { type: 'separator' },
     { label: 'New conversation', click: () => { interrupt(); brains.newConversation(); send('agent:reset'); } },
     { label: 'Open settings folder', click: () => shell.openPath(app.getPath('userData')) },
+    { label: 'Open projects folder', click: () => shell.openPath(cfg.projects.root) },
+    { label: 'Open memory file', click: () => shell.openPath(path.join(app.getPath('userData'), 'memory')) },
     { type: 'separator' },
     { label: 'Quit Cortex', click: () => app.quit() },
   ]);
@@ -175,6 +182,18 @@ function summarizeInput(toolName, input) {
   return s.length > 400 ? `${s.slice(0, 400)}…` : s;
 }
 
+function projectInfo() {
+  return {
+    active: projects.active?.id || null,
+    projects: projects.list().map((p) => ({ id: p.id, name: p.name })),
+  };
+}
+
+function openProject(p) {
+  projects.setActive(p);
+  send('project:changed', projectInfo());
+}
+
 function saveBrain(id) {
   saveTopLevel(cfg, { brain: id });
 }
@@ -211,10 +230,54 @@ function registerIpc() {
       onError: (err) => live() && send('agent:error', { message: err.message }),
     };
 
+    const he = isHebrew(text);
+    const reply = (t) => {
+      handlers.onText(t);
+      handlers.onDone({ text: t });
+    };
+
+    // Projects: "create a new project called X" / "פתח את הפרויקט X" / "/project new X"
+    const pc = parseProjectCommand(text);
+    if (pc) {
+      if (pc.kind === 'list') {
+        const all = projects.list();
+        const names = all.map((p) => (p.id === projects.active?.id ? `${p.name} (${he ? 'פתוח' : 'open'})` : p.name));
+        return reply(all.length
+          ? (he ? `הפרויקטים שלך: ${names.join(', ')}.` : `Your projects: ${names.join(', ')}.`)
+          : (he ? 'אין עדיין פרויקטים. תגיד "צור פרויקט חדש בשם…".' : 'No projects yet. Say "create a new project called…".'));
+      }
+      if (pc.kind === 'close') {
+        openProject(null);
+        return reply(he ? 'סגרתי את הפרויקט. חזרנו למצב כללי.' : 'Closed the project. Back to general mode.');
+      }
+      if (pc.kind === 'create') {
+        const p = projects.create(pc.name);
+        openProject(p);
+        return reply(he
+          ? `יצרתי ופתחתי את הפרויקט "${p.name}". ספר לי במה מדובר ואעדכן את ההוראות שלו.`
+          : `Created and opened the project "${p.name}". Tell me what it's about and I'll fill in its instructions.`);
+      }
+      const p = projects.find(pc.name);
+      if (p) {
+        openProject(p);
+        return reply(he ? `פתחתי את הפרויקט "${p.name}".` : `Opened the project "${p.name}".`);
+      }
+      // Unknown project name: let the model handle the request.
+    }
+
+    // "remember that …" / "תזכור ש…": saved directly, so it works with every model.
+    const fact = parseRemember(text);
+    if (fact) {
+      // Personal facts go to global memory; models can also save project facts with memory_save.
+      const scope = memory.save(fact, 'global');
+      return reply(he
+        ? (scope === 'project' ? 'שמרתי בזיכרון של הפרויקט.' : 'שמרתי בזיכרון. אזכור את זה.')
+        : (scope === 'project' ? "Saved to this project's memory." : "Got it. I'll remember that."));
+    }
+
     // "switch to qwen" / "תעבור לקלוד" / "/model gemma" are handled here, not by a model.
     const cmd = parseModelCommand(text);
     if (cmd && (cmd.kind === 'list' || cmd.query.split(/\s+/).length <= 4)) {
-      const he = isHebrew(text);
       if (cmd.kind === 'list') {
         const { installed } = await brains.refresh();
         const names = brains.models.map((m) => (m.id === brains.active.id ? `${m.label} (${he ? 'פעיל' : 'active'})` : m.label));
@@ -256,6 +319,14 @@ function registerIpc() {
     return info;
   });
 
+  ipcMain.handle('project:list', () => projectInfo());
+  ipcMain.handle('project:set', (_e, id) => {
+    interrupt();
+    openProject(id ? projects.list().find((p) => p.id === id) || null : null);
+    return projectInfo();
+  });
+  ipcMain.on('project:openFolder', () => shell.openPath(projects.active?.dir || cfg.projects.root));
+
   ipcMain.on('agent:stop', () => interrupt());
   ipcMain.on('agent:new', () => { interrupt(); brains.newConversation(); });
 
@@ -281,17 +352,36 @@ function registerIpc() {
 // ---------- Startup ----------
 
 app.whenReady().then(() => {
-  cfg = loadConfig({ userDataDir: app.getPath('userData'), appDir: APP_DIR });
+  cfg = loadConfig({ userDataDir: app.getPath('userData'), appDir: APP_DIR, documentsDir: app.getPath('documents') });
 
   // Allow the orb to use the microphone; deny everything else.
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'media'));
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'media');
 
-  computer = createComputerServer({
+  computer = createComputerTools({
     beforeShot: async () => { win?.setOpacity(0); await new Promise((r) => setTimeout(r, 120)); },
     afterShot: async () => { win?.setOpacity(1); },
   });
-  brains = new Brains(cfg, { computerTools: computer.tools, computerServer: computer.server, askApproval });
+  projects = new ProjectManager(cfg, (id) => saveTopLevel(cfg, { project: id }));
+  memory = new MemoryStore(path.join(app.getPath('userData'), 'memory'), projects);
+
+  // All of Cortex's own tools, offered to Claude as one in-process MCP server ("cortex")
+  // and to open-source models directly.
+  const tools = [...computer.tools, ...memoryTools(memory), ...projectTools(projects, openProject)];
+  const cortexServer = createSdkMcpServer({
+    name: 'cortex',
+    version: '0.3.0',
+    alwaysLoad: true, // keep Cortex's tools ready, with no tool-search round trip
+    instructions:
+      'Cortex tools: screen control (take a screenshot first, act, then screenshot again to verify; coordinates are in the ' +
+      'pixel space of the latest screenshot), long-term memory, and projects.',
+    tools,
+  });
+  const getContext = () => ({
+    cwd: projects.active?.dir || cfg.claude.workspace,
+    prompt: memory.promptBlock() + projects.promptBlock(),
+  });
+  brains = new Brains(cfg, { tools, cortexServer, askApproval, getContext });
   brains.refresh();
 
   registerIpc();

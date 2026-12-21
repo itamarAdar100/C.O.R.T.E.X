@@ -1,13 +1,13 @@
 {
   "name": "cortex",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "C.O.R.T.E.X - Contextual Orchestration, Reasoning & Task EXecution. A floating voice assistant for Windows 11 powered by Claude.",
   "type": "module",
   "main": "src/main/main.js",
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
-    "check": "node --check src/main/brains.js && node --check src/main/localAgent.js && node --check src/main/main.js && node --check src/main/agent.js && node --check src/main/voice.js && node --check src/main/computer.js && node --check src/main/winInput.js && node --check src/main/config.js && node --check src/main/speechText.js",
+    "check": "node -e \"for (const f of require('fs').readdirSync('src/main')) require('child_process').execFileSync(process.execPath, ['--check', 'src/main/' + f], { stdio: 'inherit' })\"",
     "test": "node --test test/*.test.js"
   },
   "keywords": [

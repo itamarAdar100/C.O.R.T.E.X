@@ -37,13 +37,15 @@ export function matchModel(query, models) {
 }
 
 export class Brains {
-  constructor(cfg, { computerTools, computerServer, askApproval }) {
+  // tools: all Cortex tools (screen, memory, projects). cortexServer: the same tools as an MCP server for Claude.
+  constructor(cfg, { tools, cortexServer, askApproval, getContext }) {
     this.cfg = cfg;
-    this.computerTools = computerTools;
+    this.computerTools = tools;
     this.askApproval = askApproval;
-    this.claude = new CortexAgent(cfg, { computerServer, askApproval });
+    this.getContext = getContext;
+    this.claude = new CortexAgent(cfg, { cortexServer, askApproval, getContext });
     // Separate Claude session for jobs handed over by open-source models.
-    this.claudeWorker = new CortexAgent(cfg, { computerServer, askApproval });
+    this.claudeWorker = new CortexAgent(cfg, { cortexServer, askApproval, getContext });
     this.locals = new Map();
     this.models = [...cfg.models];
     this.active = this.models.find((m) => m.id === cfg.brain) || this.models[0];
@@ -75,6 +77,7 @@ export class Brains {
         model: this.active.model,
         computerTools: this.computerTools,
         askApproval: this.askApproval,
+        getContext: this.getContext,
         delegate: (task, signal) => this.claudeWorker.runTask(task, signal),
       });
       this.locals.set(this.active.id, agent);

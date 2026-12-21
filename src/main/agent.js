@@ -17,14 +17,20 @@ How to reply:
   about to do; the user will be asked to approve.
 - You have Claude Code's tools (files, terminal, web) plus the mcp__cortex__* tools to see and control the screen,
   and sub-agents you can delegate to with the Agent tool.
+- You have long-term memory (memory_save / memory_search / memory_forget). Save lasting facts about the user and
+  their projects without being asked; never save passwords or secrets.
+- The user organises work into projects (project_create / project_open / project_list). When they start something
+  substantial and new, offer to create a project for it.
 `.trim();
 
 export class CortexAgent {
-  constructor(cfg, { computerServer, askApproval }) {
+  // getContext() -> { cwd, prompt }: the current project folder and the memory/project text for the instructions.
+  constructor(cfg, { cortexServer, askApproval, getContext }) {
     this.cfg = cfg;
-    this.computerServer = computerServer;
+    this.cortexServer = cortexServer;
     this.askApproval = askApproval;
-    this.sessionId = null;
+    this.getContext = getContext || (() => ({ cwd: cfg.claude.workspace, prompt: '' }));
+    this.sessions = new Map(); // one Claude Code session per folder (project)
     this.abort = null;
     this.sessionAllow = new Set();
   }
@@ -33,8 +39,12 @@ export class CortexAgent {
     return this.abort !== null;
   }
 
+  get sessionId() {
+    return this.sessions.get(this.getContext().cwd) || null;
+  }
+
   newConversation() {
-    this.sessionId = null;
+    this.sessions.clear();
     this.sessionAllow.clear();
   }
 
@@ -80,6 +90,7 @@ export class CortexAgent {
     const abort = new AbortController();
     this.abort = abort;
     const c = this.cfg.claude;
+    const ctx = this.getContext();
     let full = '';
     let sawDelta = false;
 
@@ -88,23 +99,23 @@ export class CortexAgent {
         prompt: text,
         options: {
           abortController: abort,
-          cwd: c.workspace,
+          cwd: ctx.cwd,
           model: c.model,
           effort: c.effort,
-          resume: this.sessionId || undefined,
+          resume: this.sessions.get(ctx.cwd) || undefined,
           includePartialMessages: true,
           permissionMode: 'default',
           canUseTool: (name, input, opts) => this.#canUseTool(name, input, opts),
-          systemPrompt: { type: 'preset', preset: 'claude_code', append: VOICE_PROMPT },
+          systemPrompt: { type: 'preset', preset: 'claude_code', append: `${VOICE_PROMPT}\n${ctx.prompt}` },
           settingSources: ['user', 'project'],
-          mcpServers: { cortex: this.computerServer, ...c.mcpServers },
+          mcpServers: { cortex: this.cortexServer, ...c.mcpServers },
           agents: c.agents,
           env: this.#env(),
         },
       });
 
       for await (const msg of q) {
-        if (msg.session_id) this.sessionId = msg.session_id;
+        if (msg.session_id) this.sessions.set(ctx.cwd, msg.session_id);
 
         if (msg.type === 'stream_event' && msg.parent_tool_use_id === null) {
           const ev = msg.event;

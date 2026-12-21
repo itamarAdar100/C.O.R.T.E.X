@@ -20,8 +20,9 @@ export async function listOllamaModels(baseUrl) {
 export class LocalAgent {
   // computerTools: SDK tool definitions ({name, description, inputSchema, handler}).
   // delegate: async (task, signal) => final text from Claude Code.
-  constructor(cfg, { model, computerTools, askApproval, delegate }) {
+  constructor(cfg, { model, computerTools, askApproval, delegate, getContext }) {
     this.cfg = cfg;
+    this.getContext = getContext || (() => ({ cwd: cfg.claude.workspace, prompt: '' }));
     this.model = model;
     this.computerTools = computerTools;
     this.askApproval = askApproval;
@@ -90,6 +91,7 @@ export class LocalAgent {
   async #runTool(name, args, signal, h) {
     h.onTool?.({ name: name === 'claude_code' ? 'claude_code' : `mcp__cortex__${name}`, input: args });
     if (name === 'claude_code') {
+      // Claude Code works in the current project folder and sees the same memory.
       return { text: await this.delegate(String(args.task || ''), signal) };
     }
     const tool = this.computerTools.find((t) => t.name === name);
@@ -124,7 +126,7 @@ export class LocalAgent {
 
       for (let step = 0; step < MAX_STEPS; step++) {
         const messages = [
-          { role: 'system', content: `${VOICE_PROMPT}\n\nYou are running on the local open-source model "${this.model}".` +
+          { role: 'system', content: `${VOICE_PROMPT}\n${this.getContext().prompt}\nYou are running on the local open-source model "${this.model}".` +
             (useTools ? ' Use the claude_code tool for complex tasks.' : ' You have no tools in this mode.') },
           ...this.history,
         ];

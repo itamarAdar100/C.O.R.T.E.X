@@ -489,6 +489,29 @@ modelSel.addEventListener('focus', async () => showBrains(await api.listBrains()
 modelSel.addEventListener('change', async () => showBrains(await api.setBrain(modelSel.value)));
 api.onBrainChanged(showBrains);
 
+// ---------- Project picker ----------
+
+const projectSel = $('project');
+function showProjects(info) {
+  projectSel.innerHTML = '';
+  const none = document.createElement('option');
+  none.value = '';
+  none.textContent = 'General (no project)';
+  projectSel.appendChild(none);
+  for (const p of info.projects) {
+    const o = document.createElement('option');
+    o.value = p.id;
+    o.textContent = p.name;
+    o.dir = 'auto';
+    if (p.id === info.active) o.selected = true;
+    projectSel.appendChild(o);
+  }
+}
+projectSel.addEventListener('focus', async () => showProjects(await api.listProjects()));
+projectSel.addEventListener('change', async () => showProjects(await api.setProject(projectSel.value || null)));
+$('btn-folder').addEventListener('click', () => api.openProjectFolder());
+api.onProjectChanged(showProjects);
+
 // ---------- Start ----------
 
 (async () => {
@@ -498,6 +521,7 @@ api.onBrainChanged(showBrains);
   ui.speakBtn.classList.toggle('off', !speak);
   ui.speakBtn.textContent = speak ? '🔊' : '🔇';
   showBrains(await api.listBrains());
+  showProjects(await api.listProjects());
   $('hint-key').textContent = cfg.hotkeys.talk.replace('Control', 'Ctrl');
   // Warm up the local speech model in the background so the first command is fast.
   if (cfg.stt.provider === 'local') getWorker().postMessage({ type: 'preload', model: cfg.stt.localModel });

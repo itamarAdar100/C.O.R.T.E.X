@@ -1,0 +1,60 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ProjectManager, parseProjectCommand, parseRemember, slugify } from '../src/main/projects.js';
+import { MemoryStore } from '../src/main/memory.js';
+
+test('project commands in English and Hebrew', () => {
+  const cases = [
+    ['/project new My Website', { kind: 'create', name: 'My Website' }],
+    ['/projects', { kind: 'list' }],
+    ['/project website', { kind: 'open', name: 'website' }],
+    ['Create a new project called Home Gym Planner.', { kind: 'create', name: 'Home Gym Planner' }],
+    ['start a project for my wedding', { kind: 'create', name: 'my wedding' }],
+    ['open project wedding', { kind: 'open', name: 'wedding' }],
+    ['צור פרויקט חדש בשם אתר לעסק', { kind: 'create', name: 'אתר לעסק' }],
+    ['תיצור לי פרויקט בשם חתונה', { kind: 'create', name: 'חתונה' }],
+    ['תפתח את הפרויקט חתונה', { kind: 'open', name: 'חתונה' }],
+    ['עבור לפרויקט אתר', { kind: 'open', name: 'אתר' }],
+    ['אילו פרויקטים יש לי?', { kind: 'list' }],
+    ['סגור את הפרויקט', { kind: 'close' }],
+  ];
+  for (const [text, want] of cases) assert.deepEqual(parseProjectCommand(text), want, text);
+  for (const text of ['open spotify', 'what is a project manager?', 'תפתח את כרום']) assert.equal(parseProjectCommand(text), null, text);
+});
+
+test('remember commands', () => {
+  assert.equal(parseRemember('Remember that my sister is called Noa'), 'my sister is called Noa');
+  assert.equal(parseRemember('תזכור שאני אוהב קפה בלי סוכר'), 'אני אוהב קפה בלי סוכר');
+  assert.equal(parseRemember('what do you remember?'), null);
+});
+
+test('creating a project scaffolds a full Claude Code project', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cortex-proj-'));
+  let saved;
+  const pm = new ProjectManager({ projects: { root }, project: null }, (id) => { saved = id; });
+  const p = pm.create('אתר לעסק', 'A landing page for the business');
+  for (const f of ['CLAUDE.md', '.cortex/memory.md', '.cortex/project.json', '.claude/settings.json', '.mcp.json',
+    '.claude/agents/researcher.md', '.claude/agents/planner.md', 'docs/decisions.md', 'notes/README.md', 'README.md']) {
+    assert.ok(fs.existsSync(path.join(p.dir, f)), f);
+  }
+  assert.match(fs.readFileSync(path.join(p.dir, 'CLAUDE.md'), 'utf8'), /@\.cortex\/memory\.md/);
+  assert.equal(pm.list().length, 1);
+  assert.equal(pm.find('אתר')?.id, p.id);
+  pm.setActive(p);
+  assert.equal(saved, p.id);
+
+  const mem = new MemoryStore(path.join(root, '_mem'), pm);
+  mem.save('Prefers short answers');
+  mem.save('Prefers short answers'); // no duplicates
+  mem.save('Uses Tailwind', 'project');
+  assert.equal(mem.read('global').length, 1);
+  assert.equal(mem.read('project').length, 1);
+  assert.match(mem.promptBlock(), /Prefers short answers[\s\S]*Uses Tailwind/);
+  assert.equal(mem.search('tailwind')[0].scope, 'project');
+  assert.equal(mem.forget('tailwind'), 1);
+  assert.equal(mem.read('project').length, 0);
+  assert.ok(slugify('My Site!') === 'my-site');
+});
