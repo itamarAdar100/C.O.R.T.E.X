@@ -1,0 +1,478 @@
+// Cortex UI: orb interaction, microphone + voice activity detection,
+// speech playback, and the optional text panel.
+import { Orb } from './orb.js';
+
+const api = window.cortex;
+const $ = (id) => document.getElementById(id);
+
+const orb = new Orb($('orb'));
+const ui = {
+  panel: $('panel'),
+  messages: $('messages'),
+  input: $('input'),
+  status: $('status'),
+  speakBtn: $('btn-speak'),
+  micBtn: $('btn-mic'),
+};
+
+let cfg = null;
+let state = 'idle';
+let speak = true;
+let currentBubble = null;
+let currentText = '';
+let agentDone = true;
+
+// ---------- State ----------
+
+const STATUS_TEXT = { idle: '', listening: 'listening…', transcribing: 'hearing…', thinking: 'thinking…', speaking: '', error: 'error' };
+
+function setState(s) {
+  state = s;
+  orb.setState(s === 'transcribing' ? 'thinking' : s);
+  ui.status.textContent = STATUS_TEXT[s] ?? '';
+  ui.status.classList.toggle('show', !!STATUS_TEXT[s]);
+  ui.micBtn.classList.toggle('rec', s === 'listening');
+  if (s === 'idle' || s === 'thinking') orb.setLevel(0);
+}
+
+function flashError() {
+  setState('error');
+  setTimeout(() => state === 'error' && setState('idle'), 1600);
+}
+
+// ---------- Panel rendering ----------
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+// Minimal markdown: code blocks, inline code, bold.
+function renderMarkdown(md) {
+  const parts = md.split(/```/);
+  return parts
+    .map((part, i) => {
+      if (i % 2 === 1) {
+        const code = part.replace(/^[^\n]*\n/, '');
+        return `<pre><code>${escapeHtml(code)}</code></pre>`;
+      }
+      return escapeHtml(part)
+        .replace(/`([^`]+)`/g, '<code>$1</code>')
+        .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+    })
+    .join('');
+}
+
+function scrollDown() {
+  ui.messages.scrollTop = ui.messages.scrollHeight;
+}
+
+function addEl(cls, html, dir = 'auto') {
+  ui.messages.querySelector('.hint')?.remove();
+  const el = document.createElement('div');
+  el.className = cls;
+  el.dir = dir;
+  el.innerHTML = html;
+  ui.messages.appendChild(el);
+  scrollDown();
+  return el;
+}
+
+function addUser(text) {
+  addEl('msg user', escapeHtml(text));
+}
+
+function startCortexBubble() {
+  currentText = '';
+  currentBubble = addEl('msg cortex typing', '');
+}
+
+function addError(message) {
+  addEl('error', escapeHtml(message), 'ltr');
+}
+
+// ---------- Talking to Claude ----------
+
+function sendToCortex(text) {
+  text = text.trim();
+  if (!text) return;
+  stopAudio();
+  addUser(text);
+  startCortexBubble();
+  agentDone = false;
+  setState('thinking');
+  api.send(text);
+}
+
+api.onText((delta) => {
+  if (!currentBubble) startCortexBubble();
+  currentText += delta;
+  currentBubble.innerHTML = renderMarkdown(currentText);
+  scrollDown();
+});
+
+api.onTool(({ name, detail }) => {
+  const pretty = name.replace(/^mcp__cortex__/, 'screen: ').replace(/^mcp__([^_]+)__/, '$1: ');
+  addEl('tool', `⚙ <b>${escapeHtml(pretty)}</b> ${escapeHtml(detail || '').slice(0, 140)}`, 'ltr');
+  if (state !== 'speaking') setState('thinking');
+});
+
+api.onDone(({ aborted }) => {
+  agentDone = true;
+  if (currentBubble) {
+    currentBubble.classList.remove('typing');
+    if (!currentText.trim()) currentBubble.remove();
+  }
+  currentBubble = null;
+  if (aborted) return;
+  if (!playing && !audioQueue.length) setState('idle');
+});
+
+api.onError(({ message, soft }) => {
+  addError(message);
+  if (soft) return; // e.g. one sentence failed to speak; the reply continues
+  agentDone = true;
+  currentBubble?.classList.remove('typing');
+  currentBubble = null;
+  flashError();
+});
+
+api.onReset(() => {
+  ui.messages.innerHTML = '';
+  setState('idle');
+});
+
+// ---------- Approvals ----------
+
+api.onApproval(({ id, toolName, input }) => {
+  const label = toolName.replace(/^mcp__cortex__/, 'Screen control: ').replace(/^mcp__([^_]+)__/, '$1: ');
+  const el = addEl('approval', `
+    <div>Cortex wants to use <b>${escapeHtml(label)}</b></div>
+    <div class="what">${escapeHtml(input || '')}</div>
+    <div class="row">
+      <button class="yes" data-a="allow">Allow</button>
+      <button data-a="always">Always this chat</button>
+      <button class="no" data-a="deny">Deny</button>
+    </div>`, 'ltr');
+  el.querySelectorAll('button').forEach((b) =>
+    b.addEventListener('click', () => {
+      api.answerApproval(id, b.dataset.a);
+      el.classList.add('done');
+      el.insertAdjacentHTML('beforeend', `<div>${b.dataset.a === 'deny' ? 'Denied' : 'Allowed'}</div>`);
+    }),
+  );
+  chime();
+});
+
+// ---------- Audio output ----------
+
+let audioCtx = null;
+let outAnalyser = null;
+let currentSource = null;
+const audioQueue = [];
+let playing = false;
+
+function ctx() {
+  if (!audioCtx) {
+    audioCtx = new AudioContext();
+    outAnalyser = audioCtx.createAnalyser();
+    outAnalyser.fftSize = 512;
+    outAnalyser.connect(audioCtx.destination);
+  }
+  return audioCtx;
+}
+
+function chime() {
+  const c = ctx();
+  const o = c.createOscillator();
+  const g = c.createGain();
+  o.frequency.setValueAtTime(660, c.currentTime);
+  o.frequency.exponentialRampToValueAtTime(990, c.currentTime + 0.12);
+  g.gain.setValueAtTime(0.0001, c.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.15, c.currentTime + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + 0.3);
+  o.connect(g).connect(c.destination);
+  o.start();
+  o.stop(c.currentTime + 0.32);
+}
+
+api.onAudio(({ data, mime }) => {
+  if (!speak) return;
+  audioQueue.push({ data, mime });
+  if (!playing) playNext();
+});
+
+api.onStopAudio(() => stopAudio());
+
+async function playNext() {
+  const item = audioQueue.shift();
+  if (!item) {
+    playing = false;
+    if (agentDone && (state === 'speaking' || state === 'thinking')) setState('idle');
+    else if (!agentDone) setState('thinking');
+    return;
+  }
+  playing = true;
+  const c = ctx();
+  try {
+    const bytes = item.data instanceof Uint8Array ? item.data : new Uint8Array(item.data);
+    const buf = await c.decodeAudioData(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    if (!playing) return;
+    const src = c.createBufferSource();
+    src.buffer = buf;
+    src.connect(outAnalyser);
+    currentSource = src;
+    setState('speaking');
+    src.onended = () => {
+      if (currentSource === src) currentSource = null;
+      if (playing) playNext();
+    };
+    src.start();
+  } catch (err) {
+    console.warn('audio decode failed', err);
+    playNext();
+  }
+}
+
+function stopAudio() {
+  audioQueue.length = 0;
+  playing = false;
+  try { currentSource?.stop(); } catch { /* already stopped */ }
+  currentSource = null;
+}
+
+// ---------- Microphone ----------
+
+let rec = null; // { stream, recorder, chunks, analyser, ... }
+
+async function startListening() {
+  if (rec) return;
+  stopAudio();
+  if (!agentDone) api.stop();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    });
+  } catch (err) {
+    addError(`Microphone unavailable: ${err.message}`);
+    flashError();
+    return;
+  }
+  const c = ctx();
+  const srcNode = c.createMediaStreamSource(stream);
+  const analyser = c.createAnalyser();
+  analyser.fftSize = 1024;
+  srcNode.connect(analyser);
+  const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
+  const recorder = new MediaRecorder(stream, { mimeType: mime });
+  const chunks = [];
+  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  rec = { stream, recorder, chunks, analyser, srcNode, mime, started: performance.now(), heard: false, lastVoice: 0, cancelled: false };
+  recorder.onstop = () => finishListening(rec);
+  recorder.start(250);
+  setState('listening');
+  vadLoop(rec);
+}
+
+function vadLoop(r) {
+  const buf = new Float32Array(r.analyser.fftSize);
+  const L = cfg.listening;
+  const tick = () => {
+    if (rec !== r) return;
+    r.analyser.getFloatTimeDomainData(buf);
+    let sum = 0;
+    for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+    const rms = Math.sqrt(sum / buf.length);
+    orb.setLevel(Math.min(1, rms * 9));
+    const now = performance.now();
+    if (rms > L.threshold) {
+      r.heard = true;
+      r.lastVoice = now;
+    }
+    const elapsed = now - r.started;
+    if (r.heard && now - r.lastVoice > L.silenceMs) return stopListening();
+    if (!r.heard && elapsed > 7000) return stopListening(true); // nothing said
+    if (elapsed > L.maxMs) return stopListening();
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+function stopListening(cancel = false) {
+  if (!rec) return;
+  rec.cancelled = cancel || !rec.heard;
+  if (rec.recorder.state !== 'inactive') rec.recorder.stop();
+}
+
+async function finishListening(r) {
+  r.stream.getTracks().forEach((t) => t.stop());
+  r.srcNode.disconnect();
+  if (rec === r) rec = null;
+  orb.setLevel(0);
+  if (r.cancelled || !r.chunks.length) {
+    setState('idle');
+    return;
+  }
+  setState('transcribing');
+  const blob = new Blob(r.chunks, { type: r.mime });
+  try {
+    const text = cfg.stt.provider === 'local'
+      ? await localTranscribe(blob)
+      : (await api.transcribe(new Uint8Array(await blob.arrayBuffer()), r.mime)).text;
+    if (!text || /^[\s.,!?…-]*$/.test(text)) {
+      setState('idle');
+      return;
+    }
+    sendToCortex(text);
+  } catch (err) {
+    addError(`Speech recognition failed: ${err.message}`);
+    flashError();
+  }
+}
+
+// ---------- Local Whisper (free) ----------
+
+let worker = null;
+let workerSeq = 0;
+const workerJobs = new Map();
+
+function getWorker() {
+  if (worker) return worker;
+  worker = new Worker(new URL('./stt-worker.js', import.meta.url), { type: 'module' });
+  let progressEl = null;
+  worker.onmessage = (e) => {
+    const m = e.data;
+    if (m.type === 'progress') {
+      if (!progressEl) progressEl = addEl('tool', '', 'ltr');
+      progressEl.textContent = `⬇ Downloading speech model (one time): ${m.file} ${m.pct}%`;
+      return;
+    }
+    if (m.type === 'ready') {
+      if (progressEl) progressEl.textContent = `✓ Speech model ready (${m.device}).`;
+      progressEl = null;
+      return;
+    }
+    const job = workerJobs.get(m.id);
+    if (!job) return;
+    workerJobs.delete(m.id);
+    if (m.type === 'error') job.reject(new Error(m.message));
+    else job.resolve(m.text);
+  };
+  return worker;
+}
+
+async function localTranscribe(blob) {
+  // Whisper expects 16 kHz mono float samples.
+  const decodeCtx = new OfflineAudioContext(1, 16000, 16000);
+  const audio = await decodeCtx.decodeAudioData(await blob.arrayBuffer());
+  const samples = audio.getChannelData(0);
+  const id = ++workerSeq;
+  return new Promise((resolve, reject) => {
+    workerJobs.set(id, { resolve, reject });
+    getWorker().postMessage({ id, type: 'transcribe', model: cfg.stt.localModel, audio: samples });
+  });
+}
+
+// ---------- Orb interaction: click, right-click, drag ----------
+
+const wrap = $('orb-wrap');
+let down = null;
+
+wrap.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  down = { x: e.screenX, y: e.screenY, moved: false };
+  wrap.setPointerCapture(e.pointerId);
+});
+wrap.addEventListener('pointermove', (e) => {
+  if (!down) return;
+  const dx = e.screenX - down.x;
+  const dy = e.screenY - down.y;
+  if (!down.moved && Math.hypot(dx, dy) < 4) return;
+  down.moved = true;
+  api.drag(dx, dy);
+  down.x = e.screenX;
+  down.y = e.screenY;
+});
+wrap.addEventListener('pointerup', () => {
+  if (!down) return;
+  const wasDrag = down.moved;
+  down = null;
+  if (wasDrag) api.dragEnd();
+  else onOrbClick();
+});
+wrap.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  api.setPanel();
+});
+
+function onOrbClick() {
+  if (state === 'listening') return stopListening();
+  if (state === 'thinking' || state === 'speaking' || state === 'transcribing') {
+    // Interrupt: stop talking / working.
+    stopAudio();
+    api.stop();
+    agentDone = true;
+    currentBubble?.classList.remove('typing');
+    currentBubble = null;
+    setState('idle');
+    return;
+  }
+  startListening();
+}
+
+api.onTalkHotkey(() => onOrbClick());
+api.onPanelState((open) => {
+  ui.panel.classList.toggle('hidden', !open);
+  if (open) setTimeout(() => ui.input.focus(), 50);
+});
+
+// ---------- Panel controls ----------
+
+$('btn-close').addEventListener('click', () => api.setPanel(false));
+$('btn-new').addEventListener('click', () => {
+  stopAudio();
+  api.newConversation();
+  ui.messages.innerHTML = '';
+  agentDone = true;
+  setState('idle');
+});
+ui.speakBtn.addEventListener('click', () => {
+  speak = !speak;
+  ui.speakBtn.classList.toggle('off', !speak);
+  ui.speakBtn.textContent = speak ? '🔊' : '🔇';
+  api.setSpeak(speak);
+  if (!speak) stopAudio();
+});
+ui.micBtn.addEventListener('click', () => onOrbClick());
+
+$('composer').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = ui.input.value;
+  ui.input.value = '';
+  ui.input.style.height = '';
+  sendToCortex(text);
+});
+ui.input.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    $('composer').requestSubmit();
+  }
+  if (e.key === 'Escape') api.setPanel(false);
+});
+ui.input.addEventListener('input', () => {
+  ui.input.style.height = 'auto';
+  ui.input.style.height = `${Math.min(120, ui.input.scrollHeight)}px`;
+});
+
+// ---------- Start ----------
+
+(async () => {
+  cfg = await api.getConfig();
+  document.documentElement.style.setProperty('--orb-box', `${cfg.ui.orbSize + 28}px`);
+  speak = cfg.ui.speakReplies;
+  ui.speakBtn.classList.toggle('off', !speak);
+  ui.speakBtn.textContent = speak ? '🔊' : '🔇';
+  $('hint-key').textContent = cfg.hotkeys.talk.replace('Control', 'Ctrl');
+  // Warm up the local speech model in the background so the first command is fast.
+  if (cfg.stt.provider === 'local') getWorker().postMessage({ type: 'preload', model: cfg.stt.localModel });
+})();

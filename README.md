@@ -1,0 +1,109 @@
+# C.O.R.T.E.X
+
+**Contextual Orchestration, Reasoning & Task EXecution**: a small glowing orb that floats on top of your Windows 11 screen. Talk to it in Hebrew or English, and it answers out loud. The brain is Claude Code, so it can use your files and terminal, search the web, see and control your screen, connect to MCP servers, and hand work to sub-agents.
+
+![Orb states](docs/orb-states.png)
+
+## What it does
+
+- **Tiny orb, always on top.** It breathes when idle, ripples while listening, swirls while thinking, and pulses with its voice while speaking. You can drag it anywhere.
+- **Voice in, voice out, Hebrew and English.** It answers in the language you spoke, and each sentence is read aloud as soon as Claude writes it.
+- **Text when you want it.** Right-click the orb (or press `Ctrl+Alt+T`) to open a panel with the live transcript and a typing box. Close it and you're back to the dot.
+- **Claude Code inside.** It runs on the Claude Agent SDK, so it gets the same tools as Claude Code: files, terminal, web search and fetch, MCP servers and sub-agents.
+- **Sees and controls the screen.** It can take screenshots, click, type (Hebrew too), press shortcuts, scroll, drag, and open apps or sites.
+- **Asks before risky steps.** Commands that change things, file edits and screen control show an Allow / Always / Deny card. Read-only actions run straight away.
+
+## Cost: free except your Claude subscription
+
+| Part | Default (free) | Paid upgrade (one setting) |
+|---|---|---|
+| Brain | Your **Claude subscription** through Claude Code's login | `claude.useApiKey: true` + `ANTHROPIC_API_KEY` |
+| Speech to text | **Local Whisper** on your PC (private, offline after a one-time ~1 GB download), or **Groq's free tier** if you add a free `GROQ_API_KEY` | `stt.provider: "openai"` or `"elevenlabs"` |
+| Text to speech | **Microsoft Edge neural voices** (Avri / Hila for Hebrew), with a fallback to the built-in Windows voices | `tts.provider: "openai"` or `"elevenlabs"` |
+
+Even if `ANTHROPIC_API_KEY` is set on your PC, Cortex ignores it by default, so it never bills an API account by accident.
+
+## Setup (Windows 11)
+
+1. **Install Node.js 20 or newer** from https://nodejs.org (LTS).
+2. **Install Claude Code and sign in once** with your Claude subscription. In PowerShell:
+   ```powershell
+   irm https://claude.ai/install.ps1 | iex
+   claude        # then type /login and pick your Claude account
+   ```
+3. **Get Cortex and install it:**
+   ```powershell
+   git clone https://github.com/<you>/cortex.git
+   cd cortex
+   npm install
+   ```
+4. *(Optional, free, recommended)* Create a Groq key at https://console.groq.com/keys, copy `.env.example` to `.env`, and paste it as `GROQ_API_KEY`. Speech recognition gets faster, and the large local model is never downloaded.
+5. **Run it:**
+   ```powershell
+   npm start
+   ```
+   The orb appears in the bottom-right corner. Windows asks for microphone access the first time.
+
+## Using it
+
+| Action | How |
+|---|---|
+| Talk | Click the orb, or `Ctrl+Alt+Space`. It stops listening when you stop talking. |
+| Interrupt | Click the orb while it's thinking or talking. |
+| Text panel | Right-click the orb, or `Ctrl+Alt+T`. |
+| Hide / show | `Ctrl+Alt+H`, or click the tray icon. |
+| Mute the voice | 🔊 button in the panel. |
+| New conversation | ＋ button in the panel, or the tray menu. |
+| Move it | Drag the orb. The position is remembered. |
+
+Things to try: *"What's on my screen?"*, *"פתח את ספוטיפיי"*, *"Summarize the PDF in my Downloads folder"*, *"תכתוב לי סקריפט פייתון שמשנה שמות לתמונות בתיקייה הזו"*.
+
+## Settings
+
+Settings live in `%APPDATA%\cortex\config.json` (tray menu > **Open settings folder**). Only put the keys you want to change there. All options, with comments, are in [`src/main/config.js`](src/main/config.js), and [`config.example.json`](config.example.json) shows a sample.
+
+- **Connect MCP servers:** add them under `claude.mcpServers`, in the same shape as Claude Code's `.mcp.json`. MCP servers you already set up in Claude Code (user settings) load too.
+- **Sub-agents:** define them under `claude.agents`. One example agent, `researcher`, is included.
+- **Model / speed:** `claude.model` (default `claude-opus-5-5`) and `claude.effort` (`low` answers faster).
+- **Approvals:** `claude.approvalMode: "auto"` turns off the prompts. Only do that if you fully trust what you ask it to do.
+- **Voices:** `tts.edgeVoiceHebrew` (`he-IL-AvriNeural` or `he-IL-HilaNeural`) and `tts.edgeVoiceEnglish`.
+- **Smaller local speech model:** `stt.localModel: "onnx-community/whisper-small"` is faster on weak PCs, with lower Hebrew accuracy.
+
+## How it works
+
+```
+ mic ─► voice activity detection ─► speech-to-text ─► Claude Code (Agent SDK) ─► sentence splitter ─► text-to-speech ─► speaker
+                                    (local / Groq)     │  files, terminal, web          (streams while Claude writes)   (Edge / Windows)
+                                                       │  mcp__cortex__* screen tools
+                                                       │  your MCP servers + sub-agents
+                                                       └► text panel (optional)
+```
+
+I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech model. A speech-to-speech model has its own brain, and Cortex's whole point is that Claude (with Claude Code's tools) does the thinking. The pipeline also has free Hebrew-capable parts at every step, and each step can be swapped on its own. `voiceMode` in the config is reserved for adding a realtime voice provider later, one that hands the thinking to Claude.
+
+| File | Role |
+|---|---|
+| `src/main/main.js` | Electron main process: orb window, tray, hotkeys, IPC |
+| `src/main/agent.js` | Claude Agent SDK session, approvals, streaming |
+| `src/main/computer.js` | In-process MCP server: screenshot, click, type, keys, scroll, drag, open |
+| `src/main/winInput.js` | Mouse and keyboard through a persistent PowerShell helper (no native modules) |
+| `src/main/voice.js` | Speech-to-text (Groq / OpenAI / ElevenLabs) and text-to-speech (Edge / Windows / OpenAI / ElevenLabs) |
+| `src/main/speechText.js` | Splits Claude's streamed text into speakable sentences and skips code |
+| `src/renderer/orb.js` | WebGL orb shader, with a Canvas 2D fallback |
+| `src/renderer/app.js` | Mic recording, silence detection, playback queue, panel |
+| `src/renderer/stt-worker.js` | Local Whisper (transformers.js, WebGPU or CPU) |
+
+## Development
+
+```powershell
+npm run dev     # opens DevTools for the orb window
+npm test        # unit tests
+npm run check   # syntax check of the main process
+```
+
+## Known limits (prototype)
+
+- Screen control works on the **primary monitor** only.
+- The free Edge voices use an unofficial Microsoft endpoint. If it stops working, Cortex falls back to the built-in Windows voices. For Hebrew there, install the Hebrew speech pack (Settings > Time & language > Speech).
+- The local Whisper model downloads once, on first use (about 1 GB). On PCs without a decent GPU, use Groq or `whisper-small`.
+- There's no wake word yet. Use the hotkey or click the orb.

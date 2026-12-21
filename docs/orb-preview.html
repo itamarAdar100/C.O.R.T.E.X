@@ -1,0 +1,15 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+body{margin:0;background:#0b0d17;color:#8b93b8;font:13px "Segoe UI",system-ui;display:flex;gap:28px;padding:28px}
+.c{text-align:center} canvas{width:150px;height:150px;display:block}
+</style></head><body>
+<div class="c"><canvas id="idle"></canvas>idle</div>
+<div class="c"><canvas id="listening"></canvas>listening</div>
+<div class="c"><canvas id="thinking"></canvas>thinking</div>
+<div class="c"><canvas id="speaking"></canvas>speaking</div>
+<script type="module">
+import { Orb } from '../src/renderer/orb.js';
+for (const s of ['idle','listening','thinking','speaking']) {
+  const o = new Orb(document.getElementById(s)); o.setState(s);
+  setInterval(() => o.setLevel(s==='listening'||s==='speaking' ? 0.35+0.35*Math.abs(Math.sin(performance.now()/180)) : 0), 30);
+}
+</script></body></html>

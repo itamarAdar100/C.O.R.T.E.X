@@ -1,0 +1,33 @@
+// Safe bridge between the orb UI and the main process.
+const { contextBridge, ipcRenderer } = require('electron');
+
+const on = (channel) => (fn) => {
+  const handler = (_e, payload) => fn(payload);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+};
+
+contextBridge.exposeInMainWorld('cortex', {
+  getConfig: () => ipcRenderer.invoke('config:get'),
+  transcribe: (data, mime) => ipcRenderer.invoke('stt:transcribe', { data, mime }),
+  send: (text) => ipcRenderer.send('agent:send', text),
+  stop: () => ipcRenderer.send('agent:stop'),
+  newConversation: () => ipcRenderer.send('agent:new'),
+  answerApproval: (id, answer) => ipcRenderer.send('approval:answer', { id, answer }),
+  setPanel: (open) => ipcRenderer.send('ui:panel', open),
+  setSpeak: (on) => ipcRenderer.send('ui:speak', on),
+  drag: (dx, dy) => ipcRenderer.send('ui:drag', { dx, dy }),
+  dragEnd: () => ipcRenderer.send('ui:dragEnd'),
+  hide: () => ipcRenderer.send('ui:hide'),
+
+  onText: on('agent:text'),
+  onTool: on('agent:tool'),
+  onDone: on('agent:done'),
+  onError: on('agent:error'),
+  onReset: on('agent:reset'),
+  onAudio: on('tts:audio'),
+  onStopAudio: on('tts:stop'),
+  onApproval: on('approval:request'),
+  onTalkHotkey: on('hotkey:talk'),
+  onPanelState: on('panel:state'),
+});

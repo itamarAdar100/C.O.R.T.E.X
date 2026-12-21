@@ -1,0 +1,266 @@
+// Cortex main process: the floating orb window, hotkeys, tray, and the bridge
+// between the renderer (mic, animation, panel) and Claude + voice services.
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, screen, session, shell } from 'electron';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadConfig, saveUiState } from './config.js';
+import { CortexAgent } from './agent.js';
+import { createComputerServer } from './computer.js';
+import { transcribe, synthesize } from './voice.js';
+import { SentenceChunker } from './speechText.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const APP_DIR = path.resolve(__dirname, '..', '..');
+
+if (!app.requestSingleInstanceLock()) app.quit();
+
+let cfg;
+let win;
+let tray;
+let agent;
+let computer;
+let panelOpen = false;
+let turn = 0; // increments on every new request / interruption, so stale audio is dropped
+let ttsChain = Promise.resolve();
+let chunker = new SentenceChunker();
+const pendingApprovals = new Map();
+let approvalSeq = 0;
+
+// ---------- Window ----------
+
+function orbBox() {
+  return cfg.ui.orbSize + 28; // room for the glow
+}
+
+function sizes(open) {
+  const o = orbBox();
+  return open ? { width: Math.max(cfg.ui.panelWidth, o), height: cfg.ui.panelHeight + o } : { width: o, height: o };
+}
+
+// The orb sits at the bottom-right of the window; keep it fixed on screen when the panel opens.
+function setPanel(open) {
+  if (!win) return;
+  const before = win.getBounds();
+  const anchorX = before.x + before.width;
+  const anchorY = before.y + before.height;
+  const { width, height } = sizes(open);
+  const wa = screen.getDisplayNearestPoint({ x: anchorX - 10, y: anchorY - 10 }).workArea;
+  let x = anchorX - width;
+  let y = anchorY - height;
+  x = Math.max(wa.x, Math.min(x, wa.x + wa.width - width));
+  y = Math.max(wa.y, Math.min(y, wa.y + wa.height - height));
+  panelOpen = open;
+  win.setBounds({ x, y, width, height });
+  win.webContents.send('panel:state', open);
+  if (open) win.focus();
+}
+
+function createWindow() {
+  const { width, height } = sizes(false);
+  const wa = screen.getPrimaryDisplay().workArea;
+  const pos = cfg.ui.position || { x: wa.x + wa.width - width - 24, y: wa.y + wa.height - height - 24 };
+
+  win = new BrowserWindow({
+    width,
+    height,
+    x: pos.x,
+    y: pos.y,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    alwaysOnTop: true,
+    show: false,
+    title: 'Cortex',
+    webPreferences: {
+      preload: path.join(APP_DIR, 'src', 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+  win.setAlwaysOnTop(true, 'screen-saver');
+  win.setVisibleOnAllWorkspaces(true);
+  win.loadFile(path.join(APP_DIR, 'src', 'renderer', 'index.html'));
+  win.once('ready-to-show', () => {
+    win.showInactive();
+    if (cfg.ui.showPanelOnStart) setPanel(true);
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  if (process.argv.includes('--dev')) win.webContents.openDevTools({ mode: 'detach' });
+}
+
+function toggleVisible() {
+  if (!win) return;
+  if (win.isVisible()) win.hide();
+  else win.showInactive();
+}
+
+// ---------- Tray ----------
+
+function createTray() {
+  const icon = nativeImage.createFromPath(path.join(APP_DIR, 'assets', 'icon.png')).resize({ width: 16, height: 16 });
+  tray = new Tray(icon);
+  tray.setToolTip('Cortex');
+  const menu = Menu.buildFromTemplate([
+    { label: `Talk (${cfg.hotkeys.talk})`, click: () => send('hotkey:talk') },
+    { label: `Show / hide text panel (${cfg.hotkeys.togglePanel})`, click: () => setPanel(!panelOpen) },
+    { label: `Show / hide Cortex (${cfg.hotkeys.toggleVisible})`, click: toggleVisible },
+    { type: 'separator' },
+    { label: 'New conversation', click: () => { interrupt(); agent.newConversation(); send('agent:reset'); } },
+    { label: 'Open settings folder', click: () => shell.openPath(app.getPath('userData')) },
+    { type: 'separator' },
+    { label: 'Quit Cortex', click: () => app.quit() },
+  ]);
+  tray.setContextMenu(menu);
+  tray.on('click', toggleVisible);
+}
+
+// ---------- Helpers ----------
+
+function send(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+function interrupt() {
+  turn++;
+  chunker = new SentenceChunker();
+  ttsChain = Promise.resolve();
+  agent?.stop();
+  for (const [, p] of pendingApprovals) p.resolve('deny');
+  pendingApprovals.clear();
+  send('tts:stop');
+}
+
+function queueSpeech(sentence) {
+  if (!cfg.ui.speakReplies || !sentence) return;
+  const myTurn = turn;
+  const audio = synthesize(cfg, sentence).catch((err) => {
+    send('agent:error', { message: err.message, soft: true });
+    return null;
+  });
+  ttsChain = ttsChain.then(async () => {
+    const a = await audio;
+    if (a && myTurn === turn) send('tts:audio', { turn: myTurn, text: sentence, mime: a.mime, data: a.data });
+  });
+}
+
+function askApproval({ toolName, input }, signal) {
+  return new Promise((resolve) => {
+    const id = ++approvalSeq;
+    pendingApprovals.set(id, { resolve });
+    signal?.addEventListener('abort', () => {
+      pendingApprovals.delete(id);
+      resolve('deny');
+    });
+    if (!panelOpen) setPanel(true);
+    send('approval:request', { id, toolName, input: summarizeInput(toolName, input) });
+  });
+}
+
+function summarizeInput(toolName, input) {
+  if (!input) return '';
+  if (toolName === 'Bash') return String(input.command || '');
+  if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(toolName)) return String(input.file_path || input.notebook_path || '');
+  const s = JSON.stringify(input);
+  return s.length > 400 ? `${s.slice(0, 400)}…` : s;
+}
+
+// ---------- IPC ----------
+
+function registerIpc() {
+  ipcMain.handle('config:get', () => ({
+    stt: { provider: cfg.stt.provider, localModel: cfg.stt.localModel },
+    listening: cfg.listening,
+    ui: { orbSize: cfg.ui.orbSize, speakReplies: cfg.ui.speakReplies },
+    hotkeys: cfg.hotkeys,
+    tts: { provider: cfg.tts.provider },
+  }));
+
+  ipcMain.handle('stt:transcribe', async (_e, { data, mime }) => transcribe(cfg, Buffer.from(data), mime));
+
+  ipcMain.on('agent:send', (_e, text) => {
+    interrupt();
+    const myTurn = turn;
+    const live = () => myTurn === turn;
+    agent.send(text, {
+      onText: (d) => {
+        if (!live()) return;
+        send('agent:text', d);
+        for (const s of chunker.push(d)) queueSpeech(s);
+      },
+      onTool: (t) => live() && send('agent:tool', { name: t.name, detail: summarizeInput(t.name, t.input) }),
+      onDone: (r) => {
+        if (!live()) return;
+        for (const s of chunker.flush()) queueSpeech(s);
+        ttsChain.then(() => live() && send('agent:done', { aborted: !!r.aborted }));
+      },
+      onError: (err) => live() && send('agent:error', { message: err.message }),
+    });
+  });
+
+  ipcMain.on('agent:stop', () => interrupt());
+  ipcMain.on('agent:new', () => { interrupt(); agent.newConversation(); });
+
+  ipcMain.on('approval:answer', (_e, { id, answer }) => {
+    const p = pendingApprovals.get(id);
+    if (p) { pendingApprovals.delete(id); p.resolve(answer); }
+  });
+
+  ipcMain.on('ui:panel', (_e, open) => setPanel(typeof open === 'boolean' ? open : !panelOpen));
+  ipcMain.on('ui:speak', (_e, on) => saveUiState(cfg, { speakReplies: !!on }));
+  ipcMain.on('ui:drag', (_e, { dx, dy }) => {
+    const b = win.getBounds();
+    win.setBounds({ ...b, x: Math.round(b.x + dx), y: Math.round(b.y + dy) });
+  });
+  ipcMain.on('ui:dragEnd', () => {
+    if (panelOpen) return;
+    const b = win.getBounds();
+    saveUiState(cfg, { position: { x: b.x, y: b.y } });
+  });
+  ipcMain.on('ui:hide', () => win.hide());
+}
+
+// ---------- Startup ----------
+
+app.whenReady().then(() => {
+  cfg = loadConfig({ userDataDir: app.getPath('userData'), appDir: APP_DIR });
+
+  // Allow the orb to use the microphone; deny everything else.
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'media'));
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'media');
+
+  computer = createComputerServer({
+    beforeShot: async () => { win?.setOpacity(0); await new Promise((r) => setTimeout(r, 120)); },
+    afterShot: async () => { win?.setOpacity(1); },
+  });
+  agent = new CortexAgent(cfg, { computerServer: computer.server, askApproval });
+
+  registerIpc();
+  createWindow();
+  createTray();
+
+  const keys = [
+    [cfg.hotkeys.talk, () => send('hotkey:talk')],
+    [cfg.hotkeys.togglePanel, () => setPanel(!panelOpen)],
+    [cfg.hotkeys.toggleVisible, toggleVisible],
+  ];
+  for (const [accel, fn] of keys) {
+    if (accel && !globalShortcut.register(accel, fn)) console.warn(`[hotkeys] ${accel} is taken by another app.`);
+  }
+});
+
+app.on('second-instance', () => win?.showInactive());
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+  computer?.dispose();
+});
+app.on('window-all-closed', () => app.quit());

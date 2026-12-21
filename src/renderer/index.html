@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:; connect-src 'self' blob: data: https://huggingface.co https://*.huggingface.co https://*.hf.co https://cdn.jsdelivr.net;" />
+  <title>Cortex</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <section id="panel" class="panel hidden" aria-label="Cortex conversation">
+    <header class="panel-head">
+      <div class="brand"><span class="dot"></span>C.O.R.T.E.X</div>
+      <div class="head-actions">
+        <button id="btn-speak" class="icon-btn" title="Read replies aloud">🔊</button>
+        <button id="btn-new" class="icon-btn" title="New conversation">＋</button>
+        <button id="btn-close" class="icon-btn" title="Hide panel">✕</button>
+      </div>
+    </header>
+    <div id="messages" class="messages">
+      <div class="hint">Click the orb or press <kbd id="hint-key">Ctrl+Alt+Space</kbd> and talk. Hebrew or English. Right-click the orb to show or hide this panel.</div>
+    </div>
+    <form id="composer" class="composer">
+      <textarea id="input" rows="1" dir="auto" placeholder="Type to Cortex… / כתוב לקורטקס…"></textarea>
+      <button id="btn-mic" type="button" class="icon-btn" title="Talk">🎙</button>
+      <button id="btn-send" type="submit" class="icon-btn send" title="Send">➤</button>
+    </form>
+  </section>
+
+  <div id="orb-wrap" class="orb-wrap" title="Click: talk / stop · Right-click: text panel · Drag: move">
+    <canvas id="orb"></canvas>
+    <div id="status" class="status"></div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
