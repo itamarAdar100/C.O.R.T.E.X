@@ -1,6 +1,7 @@
 // Cortex UI: orb interaction, microphone + voice activity detection,
 // speech playback, and the optional text panel.
 import { Orb } from './orb.js';
+import { LiveVoice } from './live.js';
 
 const api = window.cortex;
 const $ = (id) => document.getElementById(id);
@@ -101,6 +102,7 @@ function sendToCortex(text) {
   startCortexBubble();
   agentDone = false;
   setState('thinking');
+  live.stopAudio();
   api.send(text);
 }
 
@@ -111,9 +113,13 @@ api.onText((delta) => {
   scrollDown();
 });
 
-api.onTool(({ name, detail }) => {
+function addTool(name, detail) {
   const pretty = name.replace(/^mcp__cortex__/, 'screen: ').replace(/^mcp__([^_]+)__/, '$1: ');
   addEl('tool', `<b>${escapeHtml(pretty)}</b> ${escapeHtml(detail || '').slice(0, 140)}`, 'ltr');
+}
+
+api.onTool(({ name, detail }) => {
+  addTool(name, detail);
   if (state !== 'speaking') setState('thinking');
 });
 
@@ -124,7 +130,7 @@ api.onDone(({ aborted }) => {
     if (!currentText.trim()) currentBubble.remove();
   }
   currentBubble = null;
-  if (aborted) return;
+  if (aborted || live.engaged) return;
   if (!playing && !audioQueue.length) setState('idle');
 });
 
@@ -141,6 +147,7 @@ api.onError(({ message, soft }) => {
 });
 
 api.onReset(() => {
+  live.reset();
   ui.messages.innerHTML = '';
   setState('idle');
 });
@@ -249,6 +256,7 @@ function stopAudio() {
 let rec = null; // { stream, recorder, chunks, analyser, ... }
 
 async function startListening() {
+  if (isLive()) return live.start();
   if (rec) return;
   stopAudio();
   if (!agentDone) api.stop();
@@ -303,6 +311,7 @@ function vadLoop(r) {
 }
 
 function stopListening(cancel = false) {
+  if (isLive()) return cancel ? live.end() : live.release();
   if (!rec) return;
   rec.cancelled = cancel || !rec.heard;
   if (rec.recorder.state !== 'inactive') rec.recorder.stop();
@@ -377,6 +386,16 @@ async function localTranscribe(blob) {
   });
 }
 
+// ---------- Gemini Live (voice-to-voice) ----------
+
+let activeType = '';
+const isLive = () => activeType === 'live';
+const live = new LiveVoice(api, {
+  view: { setState, setLevel: (v) => orb.setLevel(v), addEl, addError, addTool, escapeHtml, renderMarkdown, scrollDown, flashError },
+  output: () => ({ ctx: ctx(), node: outAnalyser }),
+  canSpeak: () => speak,
+});
+
 // ---------- Orb interaction: click, right-click, drag ----------
 
 const wrap = $('orb-wrap');
@@ -410,6 +429,10 @@ wrap.addEventListener('contextmenu', (e) => {
 });
 
 function onOrbClick() {
+  if (isLive()) {
+    stopAudio();
+    return live.toggle();
+  }
   if (state === 'listening') return stopListening();
   if (state === 'thinking' || state === 'speaking' || state === 'transcribing') {
     // Interrupt: stop talking / working.
@@ -436,6 +459,7 @@ $('btn-close').addEventListener('click', () => api.setPanel(false));
 $('btn-quit').addEventListener('click', () => api.quit());
 $('btn-new').addEventListener('click', () => {
   stopAudio();
+  live.reset();
   api.newConversation();
   ui.messages.innerHTML = '';
   agentDone = true;
@@ -445,7 +469,10 @@ ui.speakBtn.addEventListener('click', () => {
   speak = !speak;
   ui.speakBtn.classList.toggle('off', !speak);
   api.setSpeak(speak);
-  if (!speak) stopAudio();
+  if (!speak) {
+    stopAudio();
+    live.stopAudio();
+  }
 });
 ui.micBtn.addEventListener('click', () => onOrbClick());
 
@@ -477,13 +504,15 @@ function showBrains(info) {
   for (const m of info.models) {
     const o = document.createElement('option');
     o.value = m.id;
-    o.textContent = m.type === 'claude' ? m.label : `${m.label} (local)`;
+    o.textContent = m.type === 'ollama' ? `${m.label} (local)` : m.label;
     if (m.id === info.active) {
       o.selected = true;
       activeLabel = m.label;
+      activeType = m.type;
     }
     modelSel.appendChild(o);
   }
+  if (!isLive()) live.reset();
   $('orb-wrap').title = `${activeLabel} · Click: talk / stop · Right-click: text panel · Drag: move`;
 }
 modelSel.addEventListener('focus', async () => showBrains(await api.listBrains()));

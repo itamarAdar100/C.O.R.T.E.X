@@ -4,7 +4,7 @@ import { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, s
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, saveUiState, saveTopLevel } from './config.js';
-import { Brains, parseModelCommand } from './brains.js';
+import { Brains, parseModelCommand, matchModel } from './brains.js';
 import { isHebrew } from './speechText.js';
 import { createComputerTools } from './computer.js';
 import { MemoryStore, memoryTools } from './memory.js';
@@ -138,10 +138,14 @@ function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
-function interrupt() {
+function resetSpeech() {
   turn++;
   chunker = new SentenceChunker();
   ttsChain = Promise.resolve();
+}
+
+function interrupt() {
+  resetSpeech();
   brains?.stopAll();
   for (const [, p] of pendingApprovals) p.resolve('deny');
   pendingApprovals.clear();
@@ -198,6 +202,28 @@ function saveBrain(id) {
   saveTopLevel(cfg, { brain: id });
 }
 
+// Events from a live (voice-to-voice) model.
+function onLive(e) {
+  send('live:event', e.type === 'tool' ? { type: 'tool', name: e.name, detail: summarizeInput(e.name, e.input) } : e);
+}
+
+// A live model was asked, by voice, to hand over to another model.
+async function switchFromLive(query, lastUserText) {
+  const m = await brains.findModel(query);
+  if (!m) return `No model matches "${query}". Available: ${brains.models.map((x) => x.label).join(', ')}.`;
+  if (m.id === brains.active.id) return `You are already ${m.label}.`;
+  interrupt();
+  brains.active = m;
+  saveBrain(m.id);
+  send('brain:changed', brains.info());
+  const text = isHebrew(lastUserText) ? `עברתי ל-${m.label}.` : `Switched to ${m.label}.`;
+  send('agent:text', text);
+  queueSpeech(text);
+  const myTurn = turn;
+  ttsChain.then(() => myTurn === turn && send('agent:done', { aborted: false }));
+  return text;
+}
+
 // ---------- IPC ----------
 
 function registerIpc() {
@@ -217,6 +243,15 @@ function registerIpc() {
   ipcMain.handle('stt:transcribe', async (_e, { data, mime }) => transcribe(cfg, Buffer.from(data), mime));
 
   ipcMain.on('agent:send', async (_e, text) => {
+    // A message typed during a live conversation joins it instead of ending it. Live models have
+    // their own memory and project tools, so only "switch model" is handled here.
+    const mc = brains.isLive && parseModelCommand(text);
+    if (brains.isLive && !(mc && (mc.kind === 'list' || matchModel(mc.query, brains.models)))) {
+      resetSpeech();
+      brains.current.sendText(text);
+      send('agent:done', { aborted: false });
+      return;
+    }
     interrupt();
     const myTurn = turn;
     const live = () => myTurn === turn;
@@ -332,6 +367,10 @@ function registerIpc() {
   });
   ipcMain.on('project:openFolder', () => shell.openPath(projects.active?.dir || cfg.projects.root));
 
+  ipcMain.on('live:start', () => brains.isLive && brains.current.start());
+  ipcMain.on('live:audio', (_e, pcm) => brains.isLive && brains.current.audio(pcm));
+  ipcMain.on('live:micOff', () => brains.isLive && brains.current.micOff());
+
   ipcMain.on('agent:stop', () => interrupt());
   ipcMain.on('agent:new', () => { interrupt(); brains.newConversation(); });
 
@@ -387,7 +426,7 @@ app.whenReady().then(() => {
     cwd: projects.active?.dir || cfg.claude.workspace,
     prompt: memory.promptBlock() + projects.promptBlock(),
   });
-  brains = new Brains(cfg, { tools, cortexServer, askApproval, getContext });
+  brains = new Brains(cfg, { tools, cortexServer, askApproval, getContext, onLive, switchModel: switchFromLive });
   brains.refresh();
 
   registerIpc();

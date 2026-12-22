@@ -5,11 +5,6 @@ import os from 'node:os';
 import dotenv from 'dotenv';
 
 export const DEFAULTS = {
-  // Voice pipeline: speech-to-text -> Claude -> text-to-speech.
-  // "pipeline" is the only mode implemented today; "realtime" is reserved for a
-  // future speech-to-speech provider that hands the thinking to Claude.
-  voiceMode: 'pipeline',
-
   // FREE by default. Paid providers are one setting away (see README "Switching to paid").
   stt: {
     // 'auto'  = Groq if GROQ_API_KEY is set (free tier, fast), otherwise local Whisper.
@@ -57,7 +52,17 @@ export const DEFAULTS = {
     { id: 'qwen', label: 'Qwen 3', type: 'ollama', model: 'qwen3:8b', aliases: ['qwen', 'קוון', 'קווין', 'queen'] },
     { id: 'gemma', label: 'Gemma 3', type: 'ollama', model: 'gemma3:12b', aliases: ['gemma', 'גמה', "ג'מה", 'ג׳מה'] },
     { id: 'llama', label: 'Llama 3.2', type: 'ollama', model: 'llama3.2', aliases: ['llama', 'לאמה', 'יאמה'] },
+    { id: 'gemini-live', label: 'Gemini 4 Live', type: 'live', model: 'gemini-4-live', aliases: ['gemini', "ג'מיני", "ג'ימיני", 'גמיני', 'גימיני', 'ג׳מיני'] },
   ],
+  // Settings for "live" models, which hear, think and talk by themselves over one
+  // connection, instead of speech-to-text -> model -> text-to-speech.
+  // Needs a free GEMINI_API_KEY. On the free tier Google may use your data to improve its products.
+  live: {
+    voice: 'Charon', // any Gemini voice name, e.g. 'Kore', 'Puck', 'Aoede'
+    thinkingLevel: '', // '' = fastest; 'low' | 'medium' | 'high' = smarter, slower
+    googleSearch: true, // let Gemini look things up on Google
+    idleMs: 30000, // end the conversation (and close the microphone) after this much quiet
+  },
   // Free local models. Install from https://ollama.com, then e.g. "ollama pull qwen3:8b".
   ollama: { baseUrl: 'http://localhost:11434' },
 
@@ -151,6 +156,7 @@ export function loadConfig({ userDataDir, appDir, documentsDir }) {
     groq: process.env.GROQ_API_KEY || '',
     openai: process.env.OPENAI_API_KEY || '',
     elevenlabs: process.env.ELEVENLABS_API_KEY || '',
+    gemini: process.env.GEMINI_API_KEY || '',
   };
 
   if (cfg.stt.provider === 'auto') cfg.stt.provider = cfg.keys.groq ? 'groq' : 'local';

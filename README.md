@@ -15,6 +15,7 @@
 
   Open a project and Cortex works inside it. You can also open the same folder in Claude Code, and it picks up the same instructions and memory.
 - **Switch brains: Claude or free open-source models.** Say *"switch to Qwen"* / *"תעבור לקלוד"*, type `/model gemma`, or pick one in the panel. Open-source models run free on your PC through [Ollama](https://ollama.com). They can control the screen, and they hand big jobs to Claude Code through a `claude_code` tool.
+- **Optional second voice mode: Gemini 4 Live.** Say *"switch to Gemini"* / *"תעבור לג'מיני"* or pick it in the panel. Gemini hears, thinks and talks by itself, so conversation is faster and you can talk over it. Everything you and it say is written live in the panel. It hands files, code and screen work to Claude Code, and Claude's full answer shows in the panel. Claude stays the default.
 - **Voice in, voice out, Hebrew and English.** It answers in the language you spoke, and each sentence is read aloud as soon as Claude writes it.
 - **Text when you want it.** Right-click the orb (or press `Ctrl+Alt+T`) to open a panel with the live transcript and a typing box. Close it and you're back to the dot.
 - **Claude Code inside.** It runs on the Claude Agent SDK, so it gets the same tools as Claude Code: files, terminal, web search and fetch, MCP servers and sub-agents.
@@ -26,6 +27,7 @@
 | Part | Default (free) | Paid upgrade (one setting) |
 |---|---|---|
 | Brain | Your **Claude subscription** through Claude Code's login, or **free local models** in Ollama | `claude.useApiKey: true` + `ANTHROPIC_API_KEY` |
+| Gemini 4 Live (optional) | Google's **free tier** with a free `GEMINI_API_KEY`. Google may use free-tier conversations to improve its products. | Turn on billing for the key's Google project |
 | Speech to text | **Local Whisper** on your PC, with a model trained on Hebrew for Hebrew (private, offline after a one-time ~3.2 GB download), or **Groq's free tier** if you add a free `GROQ_API_KEY` | `stt.provider: "openai"` or `"elevenlabs"` |
 | Text to speech | **Microsoft Edge neural voices** (Avri / Hila for Hebrew), with a fallback to the built-in Windows voices | `tts.provider: "openai"` or `"elevenlabs"` |
 
@@ -51,7 +53,8 @@ Even if `ANTHROPIC_API_KEY` is set on your PC, Cortex ignores it by default, so 
    ollama pull qwen3:8b      # good all-rounder with tool use
    ollama pull gemma3:12b    # stronger Hebrew, chat only (no tools)
    ```
-6. **Run it:**
+6. *(Optional, free tier)* **Gemini 4 Live:** create a key at https://aistudio.google.com/apikey and add `GEMINI_API_KEY=your-key` to `%APPDATA%\cortex\.env` (or `.env` next to `package.json`). Keep billing off for that Google project, or usage is charged.
+7. **Run it:**
    ```powershell
    npm start
    ```
@@ -71,6 +74,7 @@ Even if `ANTHROPIC_API_KEY` is set on your PC, Cortex ignores it by default, so 
 | Move it | Drag the orb. The position is remembered. |
 | Projects | "create a new project called …", "open project …", "list my projects", "close the project" (Hebrew works too), `/project new <name>`, `/project <name>`, `/projects`, or the folder dropdown in the panel. |
 | Memory | "remember that …" / "תזכור ש…". Ask "what do you remember about me?" to check, or "forget …" to delete. |
+| Gemini 4 Live | Click the orb once to start a conversation and just keep talking. Click again to end it. It also ends, and closes the microphone, after 30 seconds of quiet. |
 | Switch model | Say "switch to Qwen" / "תעבור לקלוד", type `/model <name>` (`/model` alone lists them), or use the panel's dropdown. |
 
 Things to try: *"What's on my screen?"*, *"פתח את ספוטיפיי"*, *"Summarize the PDF in my Downloads folder"*, *"תכתוב לי סקריפט פייתון שמשנה שמות לתמונות בתיקייה הזו"*.
@@ -83,6 +87,7 @@ Settings live in `%APPDATA%\cortex\config.json` (tray menu > **Open settings fol
 - **Sub-agents:** define them under `claude.agents`. One example agent, `researcher`, is included.
 - **Models list:** `models` holds the brains with their spoken nicknames (`aliases`), and `brain` is the active one. Any model installed in Ollama shows up automatically.
 - **Claude models:** Opus 5.6 (default), Sonnet 5.6 and Haiku 5.5 are in `models`; say *"switch to Sonnet"* / *"תעבור להייקו"*. They share one conversation. `claude.effort: "low"` answers faster. `claude.model` is the one that does jobs handed over by local models.
+- **Gemini 4 Live:** `live.voice`, `live.thinkingLevel` (empty is fastest), `live.googleSearch`, and `live.idleMs` (how much quiet ends the conversation).
 - **Approvals:** `claude.approvalMode: "auto"` turns off the prompts. Only do that if you fully trust what you ask it to do.
 - **Voices:** `tts.edgeVoiceHebrew` (`he-IL-AvriNeural` or `he-IL-HilaNeural`) and `tts.edgeVoiceEnglish`.
 - **Local speech models:** `stt.localModel` works out whether you spoke Hebrew or English and transcribes English; `stt.localModelHebrew` ([ivrit.ai](https://huggingface.co/ivrit-ai)) transcribes Hebrew. On weak PCs, set `localModel` to `"onnx-community/whisper-small"`, and `localModelHebrew` to `""` to use one model for both (less accurate). `stt.languages` lists the languages you speak.
@@ -97,7 +102,7 @@ Settings live in `%APPDATA%\cortex\config.json` (tray menu > **Open settings fol
                                                        └► text panel (optional)
 ```
 
-I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech model. A speech-to-speech model has its own brain, and Cortex's whole point is that Claude (with Claude Code's tools) does the thinking. The pipeline also has free Hebrew-capable parts at every step, and each step can be swapped on its own. `voiceMode` in the config is reserved for adding a realtime voice provider later, one that hands the thinking to Claude.
+I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech model. A speech-to-speech model has its own brain, and Cortex's whole point is that Claude (with Claude Code's tools) does the thinking. The pipeline also has free Hebrew-capable parts at every step, and each step can be swapped on its own. Gemini 4 Live is the opt-in exception: it talks for itself and hands the real work to Claude Code.
 
 | File | Role |
 |---|---|
@@ -107,12 +112,14 @@ I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech
 | `src/main/projects.js` | Project folders (full Claude Code projects), commands and tools |
 | `src/main/brains.js` | Model list, switching, and "switch to …" command parsing (English and Hebrew) |
 | `src/main/localAgent.js` | Open-source brain: Ollama chat with tools, plus a `claude_code` hand-off tool |
+| `src/main/liveAgent.js` | Gemini 4 Live brain: realtime connection, live transcript, tools, `claude_code` hand-off |
 | `src/main/computer.js` | In-process MCP server: screenshot, click, type, keys, scroll, drag, open |
 | `src/main/winInput.js` | Mouse and keyboard through a persistent PowerShell helper (no native modules) |
 | `src/main/voice.js` | Speech-to-text (Groq / OpenAI / ElevenLabs) and text-to-speech (Edge / Windows / OpenAI / ElevenLabs) |
 | `src/main/speechText.js` | Splits Claude's streamed text into speakable sentences and skips code |
 | `src/renderer/orb.js` | WebGL "aurora lens" shader, with a Canvas 2D fallback |
 | `src/renderer/app.js` | Mic recording, silence detection, playback queue, panel |
+| `src/renderer/live.js`, `mic-worklet.js` | Gemini Live microphone streaming, playback and transcript |
 | `src/renderer/stt-worker.js` | Local Whisper (transformers.js, WebGPU or CPU) |
 | `src/renderer/stt-core.js` | Works out the spoken language and picks the speech model for it |
 
@@ -131,4 +138,5 @@ npm run check   # syntax check of the main process
 - The two local speech models download once, on first start (about 1.6 GB each), and use about that much graphics memory each. Until the Hebrew one is ready, the general one handles Hebrew. On PCs without a decent GPU, use Groq or `whisper-small`.
 - **Claude Projects on claude.ai:** I couldn't find a public API for creating claude.ai Projects, so Cortex can't make one there automatically. Cortex projects are Claude Code projects instead: the same idea (instructions, memory, files), on your PC, for free.
 - Small open-source models are much weaker than Claude, especially in Hebrew and with screen control. Each brain keeps its own conversation history.
+- Gemini 4 Live's Hebrew is unproven, and it does not share a conversation history with Claude (long-term memory is shared).
 - There's no wake word yet. Use the hotkey or click the orb.

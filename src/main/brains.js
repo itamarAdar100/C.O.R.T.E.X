@@ -2,6 +2,7 @@
 // recognises "switch model" commands, spoken or typed, in English and Hebrew.
 import { CortexAgent } from './agent.js';
 import { LocalAgent, listOllamaModels } from './localAgent.js';
+import { LiveAgent } from './liveAgent.js';
 
 const norm = (s) => s.toLowerCase().replace(/[.,!?;:"“”'׳״()]/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -48,7 +49,10 @@ function matchName(q, models) {
 
 export class Brains {
   // tools: all Cortex tools (screen, memory, projects). cortexServer: the same tools as an MCP server for Claude.
-  constructor(cfg, { tools, cortexServer, askApproval, getContext }) {
+  // onLive: events from a live (voice-to-voice) model. switchModel: lets that model hand over to another one.
+  constructor(cfg, { tools, cortexServer, askApproval, getContext, onLive, switchModel }) {
+    this.onLive = onLive;
+    this.switchModel = switchModel;
     this.cfg = cfg;
     this.computerTools = tools;
     this.askApproval = askApproval;
@@ -79,6 +83,10 @@ export class Brains {
     };
   }
 
+  get isLive() {
+    return this.active.type === 'live';
+  }
+
   get current() {
     if (this.active.type === 'claude') {
       this.claude.model = this.active.model;
@@ -86,24 +94,29 @@ export class Brains {
     }
     let agent = this.locals.get(this.active.id);
     if (!agent) {
-      agent = new LocalAgent(this.cfg, {
+      const shared = {
         model: this.active.model,
-        computerTools: this.computerTools,
         askApproval: this.askApproval,
         getContext: this.getContext,
         delegate: (task, signal) => this.claudeWorker.runTask(task, signal),
-      });
+      };
+      agent = this.isLive
+        ? new LiveAgent(this.cfg, { ...shared, tools: this.computerTools, emit: this.onLive, switchModel: this.switchModel })
+        : new LocalAgent(this.cfg, { ...shared, computerTools: this.computerTools });
       this.locals.set(this.active.id, agent);
     }
     return agent;
   }
 
+  async findModel(query) {
+    const m = matchModel(query, this.models);
+    if (m) return m;
+    await this.refresh();
+    return matchModel(query, this.models);
+  }
+
   async switchTo(query) {
-    let m = matchModel(query, this.models);
-    if (!m) {
-      await this.refresh();
-      m = matchModel(query, this.models);
-    }
+    const m = await this.findModel(query);
     if (!m) return null;
     this.stopAll();
     this.active = m;
