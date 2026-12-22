@@ -65,10 +65,11 @@ Even if `ANTHROPIC_API_KEY` is set on your PC, Cortex ignores it by default, so 
 | Interrupt | Click the orb while it's thinking or talking. |
 | Text panel | Right-click the orb, or `Ctrl+Alt+T`. |
 | Hide / show | `Ctrl+Alt+H`, or click the tray icon. |
-| Mute the voice | 🔊 button in the panel. |
-| New conversation | ＋ button in the panel, or the tray menu. |
+| Mute the voice | Speaker button in the panel. |
+| New conversation | + button in the panel, or the tray menu. |
+| Quit | Red Quit button in the panel, or the tray menu. |
 | Move it | Drag the orb. The position is remembered. |
-| Projects | "create a new project called …", "open project …", "list my projects", "close the project" (Hebrew works too), `/project new <name>`, `/project <name>`, `/projects`, or the 📁 dropdown in the panel. |
+| Projects | "create a new project called …", "open project …", "list my projects", "close the project" (Hebrew works too), `/project new <name>`, `/project <name>`, `/projects`, or the folder dropdown in the panel. |
 | Memory | "remember that …" / "תזכור ש…". Ask "what do you remember about me?" to check, or "forget …" to delete. |
 | Switch model | Say "switch to Qwen" / "תעבור לקלוד", type `/model <name>` (`/model` alone lists them), or use the panel's dropdown. |
 

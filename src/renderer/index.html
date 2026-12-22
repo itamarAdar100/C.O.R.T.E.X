@@ -6,30 +6,46 @@
         content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:; connect-src 'self' blob: data: https://huggingface.co https://*.huggingface.co https://*.hf.co https://cdn.jsdelivr.net;" />
   <title>Cortex</title>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="panel.css" />
 </head>
 <body>
   <section id="panel" class="panel hidden" aria-label="Cortex conversation">
     <header class="panel-head">
-      <div class="brand"><span class="dot"></span>C.O.R.T.E.X</div>
+      <div class="brand"><span class="reticle" aria-hidden="true"></span>CORTEX</div>
       <div class="head-actions">
-        <button id="btn-speak" class="icon-btn" title="Read replies aloud">🔊</button>
-        <button id="btn-new" class="icon-btn" title="New conversation">＋</button>
-        <button id="btn-close" class="icon-btn" title="Hide panel">✕</button>
+        <button id="btn-speak" class="icon-btn" title="Read replies aloud" aria-label="Read replies aloud"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 7.8v4.4h2.8l3.7 3V4.8l-3.7 3z"/><path class="when-on" d="M12.8 7.6a3.4 3.4 0 0 1 0 4.8M15 5.4a6.5 6.5 0 0 1 0 9.2"/><path class="when-off" d="m13 8 4 4m0-4-4 4"/></svg></button>
+        <button id="btn-new" class="icon-btn" title="New conversation" aria-label="New conversation"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11"/></svg></button>
+        <button id="btn-close" class="icon-btn" title="Hide panel" aria-label="Hide panel"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="m5.5 8 4.5 4.5L14.5 8"/></svg></button>
+        <button id="btn-quit" class="icon-btn quit" title="Quit Cortex" aria-label="Quit Cortex"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v6M6.4 5.6a6 6 0 1 0 7.2 0"/></svg><span>Quit</span></button>
       </div>
     </header>
     <div class="context-bar">
-      <button id="btn-folder" class="ctx-icon" title="Open the project folder">📁</button>
-      <select id="project" class="ctx-select" title="Project (or say &quot;open project …&quot; / type /project)"></select>
-      <span class="ctx-icon" title="Model">🧠</span>
-      <select id="model" class="ctx-select" title="Model (or say &quot;switch to qwen&quot; / type /model)"></select>
+      <div class="ctx">
+        <button id="btn-folder" class="ctx-icon" title="Open the project folder" aria-label="Open the project folder"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6.2c0-.7.5-1.2 1.2-1.2h3.3l1.7 1.8h6.6c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H4.2c-.7 0-1.2-.5-1.2-1.2z"/></svg></button>
+        <select id="project" class="ctx-select" aria-label="Project" title="Project (or say &quot;open project …&quot; / type /project)"></select>
+      </div>
+      <div class="ctx">
+        <span class="ctx-icon"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><rect x="5.5" y="5.5" width="9" height="9" rx="1.8"/><path d="M8 3v2.5M12 3v2.5M8 14.5V17M12 14.5V17M3 8h2.5M3 12h2.5M14.5 8H17M14.5 12H17"/></svg></span>
+        <select id="model" class="ctx-select" aria-label="Model" title="Model (or say &quot;switch to qwen&quot; / type /model)"></select>
+      </div>
     </div>
     <div id="messages" class="messages">
-      <div class="hint">Click the orb or press <kbd id="hint-key">Ctrl+Alt+Space</kbd> and talk. Hebrew or English. Right-click the orb to show or hide this panel. Switch models by saying “switch to Qwen” / “תעבור לקלוד”, or type <kbd>/model</kbd>. Say “create a new project called …” / “צור פרויקט חדש בשם …” to start a project, and “remember that …” / “תזכור ש…” to save something to memory.</div>
+      <div class="hint">
+        <p class="hint-lead">Click the orb or press <kbd id="hint-key">Ctrl+Alt+Space</kbd> and talk, in Hebrew or English.</p>
+        <dl>
+          <dt>Switch model</dt><dd>“switch to Qwen”<bdi>“תעבור לקלוד”</bdi></dd>
+          <dt>Start a project</dt><dd>“create a new project called …”<bdi>“צור פרויקט חדש בשם …”</bdi></dd>
+          <dt>Save to memory</dt><dd>“remember that …”<bdi>“תזכור ש…”</bdi></dd>
+          <dt>Hide this panel</dt><dd>Right-click the orb</dd>
+        </dl>
+      </div>
     </div>
     <form id="composer" class="composer">
-      <textarea id="input" rows="1" dir="auto" placeholder="Type to Cortex… / כתוב לקורטקס…"></textarea>
-      <button id="btn-mic" type="button" class="icon-btn" title="Talk">🎙</button>
-      <button id="btn-send" type="submit" class="icon-btn send" title="Send">➤</button>
+      <div class="field">
+        <textarea id="input" rows="1" dir="auto" aria-label="Message Cortex" placeholder="Type to Cortex… / כתוב לקורטקס…"></textarea>
+        <button id="btn-mic" type="button" class="icon-btn" title="Talk" aria-label="Talk"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><rect x="7.6" y="3" width="4.8" height="8.6" rx="2.4"/><path d="M4.8 9.6a5.2 5.2 0 0 0 10.4 0M10 14.8V17"/></svg></button>
+        <button id="btn-send" type="submit" class="icon-btn send" title="Send" aria-label="Send"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 15.5v-11M5.5 9 10 4.5 14.5 9"/></svg></button>
+      </div>
     </form>
   </section>
 

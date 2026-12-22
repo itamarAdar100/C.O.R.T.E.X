@@ -347,6 +347,7 @@ function registerIpc() {
     saveUiState(cfg, { position: { x: b.x, y: b.y } });
   });
   ipcMain.on('ui:hide', () => win.hide());
+  ipcMain.on('app:quit', () => app.quit());
 }
 
 // ---------- Startup ----------

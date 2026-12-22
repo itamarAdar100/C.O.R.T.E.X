@@ -32,6 +32,7 @@ function setState(s) {
   ui.status.textContent = STATUS_TEXT[s] ?? '';
   ui.status.classList.toggle('show', !!STATUS_TEXT[s]);
   ui.micBtn.classList.toggle('rec', s === 'listening');
+  ui.panel.dataset.state = s; // drives the ring in the panel header
   if (s === 'idle' || s === 'thinking') orb.setLevel(0);
 }
 
@@ -112,7 +113,7 @@ api.onText((delta) => {
 
 api.onTool(({ name, detail }) => {
   const pretty = name.replace(/^mcp__cortex__/, 'screen: ').replace(/^mcp__([^_]+)__/, '$1: ');
-  addEl('tool', `⚙ <b>${escapeHtml(pretty)}</b> ${escapeHtml(detail || '').slice(0, 140)}`, 'ltr');
+  addEl('tool', `<b>${escapeHtml(pretty)}</b> ${escapeHtml(detail || '').slice(0, 140)}`, 'ltr');
   if (state !== 'speaking') setState('thinking');
 });
 
@@ -149,7 +150,7 @@ api.onReset(() => {
 api.onApproval(({ id, toolName, input }) => {
   const label = toolName.replace(/^mcp__cortex__/, 'Screen control: ').replace(/^mcp__([^_]+)__/, '$1: ');
   const el = addEl('approval', `
-    <div>Cortex wants to use <b>${escapeHtml(label)}</b></div>
+    <div class="ask">Cortex wants to use <b>${escapeHtml(label)}</b></div>
     <div class="what">${escapeHtml(input || '')}</div>
     <div class="row">
       <button class="yes" data-a="allow">Allow</button>
@@ -160,7 +161,7 @@ api.onApproval(({ id, toolName, input }) => {
     b.addEventListener('click', () => {
       api.answerApproval(id, b.dataset.a);
       el.classList.add('done');
-      el.insertAdjacentHTML('beforeend', `<div>${b.dataset.a === 'deny' ? 'Denied' : 'Allowed'}</div>`);
+      el.insertAdjacentHTML('beforeend', `<div class="verdict">${b.dataset.a === 'deny' ? 'Denied' : 'Allowed'}</div>`);
     }),
   );
   chime();
@@ -432,6 +433,7 @@ api.onPanelState((open) => {
 // ---------- Panel controls ----------
 
 $('btn-close').addEventListener('click', () => api.setPanel(false));
+$('btn-quit').addEventListener('click', () => api.quit());
 $('btn-new').addEventListener('click', () => {
   stopAudio();
   api.newConversation();
@@ -442,7 +444,6 @@ $('btn-new').addEventListener('click', () => {
 ui.speakBtn.addEventListener('click', () => {
   speak = !speak;
   ui.speakBtn.classList.toggle('off', !speak);
-  ui.speakBtn.textContent = speak ? '🔊' : '🔇';
   api.setSpeak(speak);
   if (!speak) stopAudio();
 });
@@ -476,7 +477,7 @@ function showBrains(info) {
   for (const m of info.models) {
     const o = document.createElement('option');
     o.value = m.id;
-    o.textContent = m.type === 'claude' ? `${m.label} ☁` : `${m.label} ⌂`;
+    o.textContent = m.type === 'claude' ? m.label : `${m.label} (local)`;
     if (m.id === info.active) {
       o.selected = true;
       activeLabel = m.label;
@@ -496,7 +497,7 @@ function showProjects(info) {
   projectSel.innerHTML = '';
   const none = document.createElement('option');
   none.value = '';
-  none.textContent = 'General (no project)';
+  none.textContent = 'No project';
   projectSel.appendChild(none);
   for (const p of info.projects) {
     const o = document.createElement('option');
@@ -519,7 +520,6 @@ api.onProjectChanged(showProjects);
   document.documentElement.style.setProperty('--orb-box', `${cfg.ui.orbSize + 28}px`);
   speak = cfg.ui.speakReplies;
   ui.speakBtn.classList.toggle('off', !speak);
-  ui.speakBtn.textContent = speak ? '🔊' : '🔇';
   showBrains(await api.listBrains());
   showProjects(await api.listProjects());
   $('hint-key').textContent = cfg.hotkeys.talk.replace('Control', 'Ctrl');

@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('cortex', {
   drag: (dx, dy) => ipcRenderer.send('ui:drag', { dx, dy }),
   dragEnd: () => ipcRenderer.send('ui:dragEnd'),
   hide: () => ipcRenderer.send('ui:hide'),
+  quit: () => ipcRenderer.send('app:quit'),
   listBrains: () => ipcRenderer.invoke('brain:list'),
   setBrain: (id) => ipcRenderer.invoke('brain:set', id),
   listProjects: () => ipcRenderer.invoke('project:list'),
