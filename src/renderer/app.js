@@ -123,6 +123,13 @@ api.onTool(({ name, detail }) => {
   if (state !== 'speaking') setState('thinking');
 });
 
+// Cortex decided by itself that something is worth remembering.
+api.onMemorySaved((items) => {
+  for (const { fact, replaced } of items) {
+    addEl('tool', `<b>${replaced ? 'memory updated' : 'remembered'}</b> <bdi>${escapeHtml(fact)}</bdi>`, 'ltr');
+  }
+});
+
 api.onDone(({ aborted }) => {
   agentDone = true;
   if (currentBubble) {

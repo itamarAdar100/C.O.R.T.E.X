@@ -112,6 +112,30 @@ export class LocalAgent {
     return { text: text || 'Done.', images };
   }
 
+  // Same as CortexAgent.askJson, with this local model.
+  async askJson({ system, prompt, schema, signal }) {
+    const caps = await this.#capabilities();
+    const res = await fetch(`${this.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: this.model,
+        messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }],
+        stream: false,
+        format: schema,
+        options: { temperature: 0 },
+        ...(caps.has('thinking') ? { think: false } : {}),
+      }),
+      signal,
+    });
+    if (!res.ok) throw new Error(`Ollama error ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    try {
+      return JSON.parse((await res.json()).message.content);
+    } catch {
+      return null;
+    }
+  }
+
   // Same interface as CortexAgent.send.
   async send(text, h = {}) {
     if (this.busy) this.stop();

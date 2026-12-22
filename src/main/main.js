@@ -8,6 +8,7 @@ import { Brains, parseModelCommand, matchModel } from './brains.js';
 import { isHebrew } from './speechText.js';
 import { createComputerTools } from './computer.js';
 import { MemoryStore, memoryTools } from './memory.js';
+import { MemoryKeeper } from './memoryKeeper.js';
 import { ProjectManager, projectTools, parseProjectCommand, parseRemember } from './projects.js';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { transcribe, synthesize } from './voice.js';
@@ -25,6 +26,7 @@ let brains;
 let computer;
 let projects;
 let memory;
+let keeper;
 let panelOpen = false;
 let turn = 0; // increments on every new request / interruption, so stale audio is dropped
 let ttsChain = Promise.resolve();
@@ -204,6 +206,7 @@ function saveBrain(id) {
 
 // Events from a live (voice-to-voice) model.
 function onLive(e) {
+  keeper.onLive(e);
   send('live:event', e.type === 'tool' ? { type: 'tool', name: e.name, detail: summarizeInput(e.name, e.input) } : e);
 }
 
@@ -243,12 +246,14 @@ function registerIpc() {
   ipcMain.handle('stt:transcribe', async (_e, { data, mime }) => transcribe(cfg, Buffer.from(data), mime));
 
   ipcMain.on('agent:send', async (_e, text) => {
+    keeper.busy();
     // A message typed during a live conversation joins it instead of ending it. Live models have
     // their own memory and project tools, so only "switch model" is handled here.
     const mc = brains.isLive && parseModelCommand(text);
     if (brains.isLive && !(mc && (mc.kind === 'list' || matchModel(mc.query, brains.models)))) {
       resetSpeech();
       brains.current.sendText(text);
+      keeper.add({ user: text }); // typed text is not in the live transcript
       send('agent:done', { aborted: false });
       return;
     }
@@ -263,11 +268,15 @@ function registerIpc() {
       },
       onTool: (t) => live() && send('agent:tool', { name: t.name, detail: summarizeInput(t.name, t.input) }),
       onDone: (r) => {
+        keeper.quiet();
         if (!live()) return;
         for (const s of chunker.flush()) queueSpeech(s);
         ttsChain.then(() => live() && send('agent:done', { aborted: !!r.aborted }));
       },
-      onError: (err) => live() && send('agent:error', { message: err.message }),
+      onError: (err) => {
+        keeper.quiet();
+        if (live()) send('agent:error', { message: err.message });
+      },
     };
 
     const he = isHebrew(text);
@@ -339,7 +348,14 @@ function registerIpc() {
       }
       // Not a known model: treat it as a normal request.
     }
-    brains.current.send(text, handlers);
+    const local = brains.active.type === 'ollama' ? brains.active.id : null;
+    brains.current.send(text, {
+      ...handlers,
+      onDone: (r) => {
+        keeper.add({ user: text, assistant: r.text, local });
+        handlers.onDone(r);
+      },
+    });
   });
 
   ipcMain.handle('brain:list', async () => {
@@ -428,6 +444,12 @@ app.whenReady().then(() => {
   });
   brains = new Brains(cfg, { tools, cortexServer, askApproval, getContext, onLive, switchModel: switchFromLive });
   brains.refresh();
+  keeper = new MemoryKeeper(cfg, {
+    memory,
+    projects,
+    extract: async (ask) => brains.extract(ask),
+    onSaved: (items) => send('memory:saved', items),
+  });
 
   registerIpc();
   createWindow();
@@ -444,6 +466,16 @@ app.whenReady().then(() => {
 });
 
 app.on('second-instance', () => win?.showInactive());
+// Save what is still waiting before closing, but never hold up quitting for long.
+app.on('before-quit', (e) => {
+  if (!keeper?.pending.length) return;
+  e.preventDefault();
+  win?.hide();
+  Promise.race([keeper.flush(), new Promise((r) => setTimeout(r, 12000))]).then(() => {
+    keeper = null;
+    app.quit();
+  });
+});
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   computer?.dispose();

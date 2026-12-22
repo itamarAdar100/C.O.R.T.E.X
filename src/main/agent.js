@@ -57,6 +57,8 @@ export class CortexAgent {
     // Use the Claude subscription you are signed in to in Claude Code, not a paid API key,
     // unless config says otherwise.
     const env = { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: 'cortex/0.1.0' };
+    // Claude Code's own notes are per folder and other brains can't see them; Cortex's memory is the only one.
+    env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
     if (!this.cfg.claude.useApiKey) delete env.ANTHROPIC_API_KEY;
     return env;
   }
@@ -70,6 +72,33 @@ export class CortexAgent {
     if (answer === 'always') this.sessionAllow.add(toolName);
     if (answer === 'allow' || answer === 'always') return { behavior: 'allow', updatedInput: input };
     return { behavior: 'deny', message: 'The user declined this action.' };
+  }
+
+  // One question outside any conversation, with no tools; answers with JSON that fits the schema.
+  async askJson({ model, system, prompt, schema, signal }) {
+    const abort = new AbortController();
+    signal?.addEventListener('abort', () => abort.abort());
+    const q = query({
+      prompt,
+      options: {
+        abortController: abort,
+        cwd: this.cfg.claude.workspace,
+        model,
+        systemPrompt: system,
+        tools: [],
+        settingSources: [],
+        thinking: { type: 'disabled' },
+        persistSession: false,
+        outputFormat: { type: 'json_schema', schema },
+        env: this.#env(),
+      },
+    });
+    for await (const msg of q) {
+      if (msg.type !== 'result') continue;
+      if (msg.subtype !== 'success' || msg.is_error) throw new Error(msg.errors?.join('; ') || msg.result || msg.subtype);
+      return msg.structured_output;
+    }
+    return null;
   }
 
   // Runs one task to completion and returns Claude's final text (used when an

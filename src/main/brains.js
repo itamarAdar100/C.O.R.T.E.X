@@ -108,6 +108,13 @@ export class Brains {
     return agent;
   }
 
+  // For the automatic memory. local: id of a local model that was talked to, or null to use Claude.
+  extract({ local, ...ask }) {
+    const agent = local && this.locals.get(local);
+    if (local && !agent) throw new Error(`${local} is not available.`);
+    return agent ? agent.askJson(ask) : this.claude.askJson({ ...ask, model: this.cfg.memory.model });
+  }
+
   async findModel(query) {
     const m = matchModel(query, this.models);
     if (m) return m;

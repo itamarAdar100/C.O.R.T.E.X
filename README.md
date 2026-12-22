@@ -7,7 +7,7 @@
 ## What it does
 
 - **Tiny, always on top.** A dark glass lens with ribbons of light in shades of blue. The ribbons drift when it's idle, follow your voice while it listens, orbit while it thinks, and dance to its own voice while it speaks. You can drag it anywhere.
-- **Memory, like Claude's.** It remembers you across conversations: your preferences, people, and decisions. That works with every model. Say *"remember that…"* / *"תזכור ש…"*, or just talk and it saves what matters. Memory is plain Markdown you can open and edit (tray menu > **Open memory file**).
+- **Memory, like Claude's.** It remembers you across conversations: your preferences, people, and decisions. That works with every model. Say *"remember that…"* / *"תזכור ש…"*, or just talk: when the conversation goes quiet, Cortex goes over it in the background and saves what matters by itself. It updates facts that changed, skips passwords and small talk, and shows a *remembered* line in the panel for each thing it saved. Memory is plain Markdown you can open and edit (tray menu > **Open memory file**).
 - **Projects.** Say *"create a new project called…"* / *"צור פרויקט חדש בשם…"*, type `/project new …`, or let Cortex suggest one. Each project is a folder in `Documents\Cortex Projects` with everything an AI needs:
   - instructions (`CLAUDE.md`) and its own memory
   - Claude Code settings, an MCP config, and two sub-agents (researcher, planner)
@@ -88,6 +88,7 @@ Settings live in `%APPDATA%\cortex\config.json` (tray menu > **Open settings fol
 - **Models list:** `models` holds the brains with their spoken nicknames (`aliases`), and `brain` is the active one. Any model installed in Ollama shows up automatically.
 - **Claude models:** Opus 5.6 (default), Sonnet 5.6 and Haiku 5.5 are in `models`; say *"switch to Sonnet"* / *"תעבור להייקו"*. They share one conversation. `claude.effort: "low"` answers faster. `claude.model` is the one that does jobs handed over by local models.
 - **Gemini 4 Live:** `live.voice`, `live.thinkingLevel` (empty is fastest), `live.googleSearch`, and `live.idleMs` (how much quiet ends the conversation).
+- **Automatic memory:** `memory.auto: false` turns it off (then only you and the active model save things). `memory.model` is the small Claude model that reviews conversations with Claude and Gemini, on your Claude subscription. Conversations with a local model are reviewed by that same local model, so they stay on your PC.
 - **Approvals:** `claude.approvalMode: "auto"` turns off the prompts. Only do that if you fully trust what you ask it to do.
 - **Voices:** `tts.edgeVoiceHebrew` (`he-IL-AvriNeural` or `he-IL-HilaNeural`) and `tts.edgeVoiceEnglish`.
 - **Local speech models:** `stt.localModel` works out whether you spoke Hebrew or English and transcribes English; `stt.localModelHebrew` ([ivrit.ai](https://huggingface.co/ivrit-ai)) transcribes Hebrew. On weak PCs, set `localModel` to `"onnx-community/whisper-small"`, and `localModelHebrew` to `""` to use one model for both (less accurate). `stt.languages` lists the languages you speak.
@@ -109,6 +110,7 @@ I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech
 | `src/main/main.js` | Electron main process: orb window, tray, hotkeys, IPC |
 | `src/main/agent.js` | Claude Agent SDK session, approvals, streaming |
 | `src/main/memory.js` | Long-term memory (global + per project) and its tools |
+| `src/main/memoryKeeper.js` | Automatic memory: reviews each conversation in the background and saves lasting facts |
 | `src/main/projects.js` | Project folders (full Claude Code projects), commands and tools |
 | `src/main/brains.js` | Model list, switching, and "switch to …" command parsing (English and Hebrew) |
 | `src/main/localAgent.js` | Open-source brain: Ollama chat with tools, plus a `claude_code` hand-off tool |

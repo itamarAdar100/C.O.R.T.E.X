@@ -12,41 +12,63 @@ const HEADER = {
   project: '# Project memory\n\nLasting facts and decisions for this project. One fact per line.\n\n',
 };
 
+const bare = (line) => line.replace(/^\[[^\]]+\]\s*/, '').toLowerCase();
+const dated = (fact) => `- [${new Date().toISOString().slice(0, 10)}] ${fact}`;
+
 export class MemoryStore {
   constructor(globalDir, projects) {
     fs.mkdirSync(globalDir, { recursive: true });
     this.globalFile = path.join(globalDir, 'global.md');
     this.projects = projects; // ProjectManager, for the active project's memory file
+    this.forgets = 0; // how often something was deleted (see memoryKeeper.js)
   }
 
-  file(scope) {
+  // p: the project, when it isn't the active one.
+  file(scope, p = this.projects.active) {
     if (scope === 'project') {
-      const p = this.projects.active;
       if (!p) return null;
       return path.join(p.dir, '.cortex', 'memory.md');
     }
     return this.globalFile;
   }
 
-  read(scope) {
-    const f = this.file(scope);
+  read(scope, project) {
+    const f = this.file(scope, project);
     if (!f || !fs.existsSync(f)) return [];
     return fs.readFileSync(f, 'utf8').split(/\r?\n/).filter((l) => l.startsWith('- ')).map((l) => l.slice(2));
   }
 
+  // Returns the scope it was saved to.
   save(fact, scope = 'global') {
-    const f = this.file(scope) || this.globalFile;
-    const realScope = f === this.globalFile ? 'global' : 'project';
-    const clean = fact.replace(/\s+/g, ' ').trim();
-    if (!clean) return realScope;
-    fs.mkdirSync(path.dirname(f), { recursive: true });
-    if (!fs.existsSync(f)) fs.writeFileSync(f, HEADER[realScope]);
-    const existing = this.read(realScope).map((l) => l.replace(/^\[[^\]]+\]\s*/, '').toLowerCase());
-    if (!existing.includes(clean.toLowerCase())) {
-      const date = new Date().toISOString().slice(0, 10);
-      fs.appendFileSync(f, `- [${date}] ${clean}\n`);
-    }
+    const realScope = this.file(scope) ? scope : 'global';
+    this.add(fact, realScope);
     return realScope;
+  }
+
+  // Returns false if there was nothing new to save.
+  add(fact, scope, project) {
+    const f = this.file(scope, project);
+    const clean = fact.replace(/\s+/g, ' ').trim();
+    if (!clean) return false;
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    if (!fs.existsSync(f)) fs.writeFileSync(f, HEADER[scope]);
+    if (this.read(scope, project).some((l) => bare(l) === clean.toLowerCase())) return false;
+    const text = fs.readFileSync(f, 'utf8');
+    fs.appendFileSync(f, `${text && !text.endsWith('\n') ? '\n' : ''}${dated(clean)}\n`);
+    return true;
+  }
+
+  // Puts an updated fact in place of an old line (as returned by read). The newest facts are at the end.
+  replace(oldLine, fact, scope, project) {
+    const f = this.file(scope, project);
+    if (bare(oldLine) === fact.toLowerCase()) return false;
+    const lines = fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split(/\r?\n/) : [];
+    const i = lines.indexOf(`- ${oldLine}`);
+    if (i !== -1) {
+      lines.splice(i, 1);
+      fs.writeFileSync(f, lines.join('\n'));
+    }
+    return this.add(fact, scope, project) || i !== -1;
   }
 
   forget(text) {
@@ -60,6 +82,7 @@ export class MemoryStore {
       removed += lines.length - kept.length;
       fs.writeFileSync(f, kept.join('\n'));
     }
+    if (removed) this.forgets++;
     return removed;
   }
 
@@ -78,12 +101,20 @@ export class MemoryStore {
 
   // Text added to every brain's instructions, so it always "remembers".
   promptBlock(maxChars = 4000) {
-    const g = this.read('global');
-    const p = this.read('project');
+    const all = { global: this.read('global'), project: this.read('project') };
+    // Too much to fit: keep the newest facts of both, and leave the project up to half the room.
+    const newest = (lines, room) => {
+      let from = lines.length;
+      while (from > 0 && room >= lines[from - 1].length + 3) room -= lines[--from].length + 3;
+      return lines.slice(from);
+    };
+    const size = (lines) => lines.reduce((n, l) => n + l.length + 3, 0);
+    const p = newest(all.project, Math.max(maxChars / 2, maxChars - size(all.global)));
+    const g = newest(all.global, maxChars - size(p));
     let out = '';
     if (g.length) out += `\nWhat you remember about the user (long-term memory):\n${g.map((l) => `- ${l}`).join('\n')}\n`;
     if (p.length) out += `\nWhat you remember about the current project:\n${p.map((l) => `- ${l}`).join('\n')}\n`;
-    if (out.length > maxChars) out = `${out.slice(0, maxChars)}\n(…more in memory; use memory_search)`;
+    if (g.length + p.length < all.global.length + all.project.length) out += '(…older facts are in memory too; use memory_search)\n';
     return out;
   }
 }

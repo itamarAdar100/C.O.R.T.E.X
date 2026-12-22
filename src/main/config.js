@@ -70,6 +70,13 @@ export const DEFAULTS = {
   project: null, // the open project's id (remembered)
   projects: { root: '' },
 
+  // Long-term memory. auto: save important things from every conversation without being told to.
+  memory: {
+    auto: true,
+    model: 'claude-haiku-5-5', // reviews talks with Claude and Gemini; talks with a local model stay with that model
+    idleMs: 10000, // wait for this much quiet first
+  },
+
   claude: {
     model: 'claude-opus-5-6', // does the jobs that local models hand over; `models` sets the ones you talk to
     effort: 'medium', // 'low' answers faster, 'high' thinks harder
