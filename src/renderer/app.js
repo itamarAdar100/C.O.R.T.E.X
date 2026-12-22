@@ -2,11 +2,13 @@
 // speech playback, and the optional text panel.
 import { Orb } from './orb.js';
 import { LiveVoice } from './live.js';
+import { ControlTint } from './control-tint.js';
 
 const api = window.cortex;
 const $ = (id) => document.getElementById(id);
 
 const orb = new Orb($('orb'));
+const tint = new ControlTint($('orb'));
 const ui = {
   panel: $('panel'),
   messages: $('messages'),
@@ -22,6 +24,7 @@ let speak = true;
 let currentBubble = null;
 let currentText = '';
 let agentDone = true;
+let controlling = false; // Cortex is moving the mouse and typing
 
 // ---------- State ----------
 
@@ -30,8 +33,9 @@ const STATUS_TEXT = { idle: '', listening: 'listening…', transcribing: 'hearin
 function setState(s) {
   state = s;
   orb.setState(s === 'transcribing' ? 'thinking' : s);
-  ui.status.textContent = STATUS_TEXT[s] ?? '';
-  ui.status.classList.toggle('show', !!STATUS_TEXT[s]);
+  const label = controlling && s === 'thinking' ? 'esc esc to stop' : STATUS_TEXT[s];
+  ui.status.textContent = label ?? '';
+  ui.status.classList.toggle('show', !!label);
   ui.micBtn.classList.toggle('rec', s === 'listening');
   ui.panel.dataset.state = s; // drives the ring in the panel header
   if (s === 'idle' || s === 'thinking') orb.setLevel(0);
@@ -123,6 +127,24 @@ api.onTool(({ name, detail }) => {
   if (state !== 'speaking') setState('thinking');
 });
 
+// Orange orb while Cortex controls the computer.
+api.onControl(({ active, stopped }) => {
+  controlling = active;
+  tint.set(active);
+  if (stopped) finishReply();
+  if (stopped && !live.engaged) setState('idle');
+  else setState(state);
+});
+
+function finishReply() {
+  agentDone = true;
+  if (currentBubble) {
+    currentBubble.classList.remove('typing');
+    if (!currentText.trim()) currentBubble.remove();
+  }
+  currentBubble = null;
+}
+
 // Cortex decided by itself that something is worth remembering.
 api.onMemorySaved((items) => {
   for (const { fact, replaced } of items) {
@@ -131,12 +153,7 @@ api.onMemorySaved((items) => {
 });
 
 api.onDone(({ aborted }) => {
-  agentDone = true;
-  if (currentBubble) {
-    currentBubble.classList.remove('typing');
-    if (!currentText.trim()) currentBubble.remove();
-  }
-  currentBubble = null;
+  finishReply();
   if (aborted || live.engaged) return;
   if (!playing && !audioQueue.length) setState('idle');
 });
@@ -144,12 +161,7 @@ api.onDone(({ aborted }) => {
 api.onError(({ message, soft }) => {
   addError(message);
   if (soft) return; // e.g. one sentence failed to speak; the reply continues
-  agentDone = true;
-  if (currentBubble) {
-    currentBubble.classList.remove('typing');
-    if (!currentText.trim()) currentBubble.remove();
-  }
-  currentBubble = null;
+  finishReply();
   flashError();
 });
 
@@ -161,14 +173,19 @@ api.onReset(() => {
 
 // ---------- Approvals ----------
 
-api.onApproval(({ id, toolName, input }) => {
+const APPROVAL_TITLE = {
+  mcp__cortex__control_computer: 'Let Cortex <b>control the computer</b> for this?',
+  mcp__cortex__act: '<b>Go ahead</b> with this step?',
+};
+
+api.onApproval(({ id, toolName, input, once }) => {
   const label = toolName.replace(/^mcp__cortex__/, 'Screen control: ').replace(/^mcp__([^_]+)__/, '$1: ');
   const el = addEl('approval', `
-    <div class="ask">Cortex wants to use <b>${escapeHtml(label)}</b></div>
+    <div class="ask">${APPROVAL_TITLE[toolName] || `Cortex wants to use <b>${escapeHtml(label)}</b>`}</div>
     <div class="what">${escapeHtml(input || '')}</div>
     <div class="row">
       <button class="yes" data-a="allow">Allow</button>
-      <button data-a="always">Always this chat</button>
+      ${once ? '' : '<button data-a="always">Always this chat</button>'}
       <button class="no" data-a="deny">Deny</button>
     </div>`, 'ltr');
   el.querySelectorAll('button').forEach((b) =>

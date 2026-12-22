@@ -6,14 +6,15 @@
 // Runs in the main process so the API key never reaches the renderer.
 // API: https://ai.google.dev/api/live
 import { z } from 'zod';
+import { ASKS_ITSELF } from './agent.js';
 
 const URL_BASE = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const OUT_BYTES_PER_MS = (24000 * 2) / 1000; // Gemini speaks 24 kHz, 16-bit mono
 const MAX_QUEUE = 200; // messages kept while (re)connecting: about 8 s of microphone audio
 const MAX_RETRIES = 2;
 
-// Tools Gemini runs itself. Everything else (screen, files, code) goes through claude_code.
-const DIRECT_TOOLS = /^(memory_|project_|open$)/;
+// Tools Gemini runs itself. Everything else (files, code, looking at the screen) goes through claude_code.
+const DIRECT_TOOLS = /^(memory_|project_|open$|control_computer$)/;
 
 export const LIVE_PROMPT = `
 You are Cortex, a personal assistant living as a small orb on the user's Windows 11 PC. This is a live voice
@@ -22,7 +23,7 @@ conversation; the user can also read everything you say in a text panel.
 - The user speaks only Hebrew or English, sometimes mixed. Never interpret speech as another language, and never answer in one.
   Answer in the language of the user's last sentence. Short words like "כן" and "לא" are Hebrew.
 - Keep answers short and natural: one to three sentences unless they ask for detail.
-- For anything that needs files, code, terminal commands, seeing or controlling the screen, or long careful work,
+- For anything that needs files, code, terminal commands, seeing what is on the screen, or long careful work,
   call claude_code with the complete task. Say briefly that you are on it. When the result arrives, sum it up in a
   sentence or two; the full answer is already shown in the panel.
 - Never claim something was done unless a tool result says so.
@@ -219,7 +220,7 @@ export class LiveAgent {
       name: 'claude_code',
       description:
         'Hands a task to Claude Code, a much stronger agent on this PC that can read and write files, run terminal commands, ' +
-        'write code, research the web, and see and control the screen. Takes a while; keep talking meanwhile. Returns its final answer.',
+        'write code, research the web, and see the screen. Takes a while; keep talking meanwhile. Returns its final answer.',
       parameters: toGeminiSchema({ task: z.string().describe('The full task, with all the details it needs.') }),
     }, {
       name: 'switch_model',
@@ -398,12 +399,12 @@ export class LiveAgent {
     const fullName = `mcp__cortex__${name}`;
     this.emit({ type: 'tool', name: fullName, input: args });
     const c = this.cfg.claude;
-    if (!(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || this.sessionAllow.has(fullName))) {
+    if (!(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || ASKS_ITSELF.has(fullName) || this.sessionAllow.has(fullName))) {
       const answer = await this.askApproval({ toolName: fullName, input: args }, signal);
       if (answer === 'always') this.sessionAllow.add(fullName);
       if (answer !== 'allow' && answer !== 'always') return 'The user declined this action.';
     }
-    const result = await tool.handler(parsed.data, {});
+    const result = await tool.handler(parsed.data, { signal });
     return result.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n') || 'Done.';
   }
 }

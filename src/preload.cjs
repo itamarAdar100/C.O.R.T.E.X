@@ -42,5 +42,6 @@ contextBridge.exposeInMainWorld('cortex', {
   onTalkHotkey: on('hotkey:talk'),
   onPanelState: on('panel:state'),
   onBrainChanged: on('brain:changed'),
+  onControl: on('control:state'),
   onProjectChanged: on('project:changed'),
 });

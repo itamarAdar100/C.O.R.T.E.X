@@ -2,7 +2,7 @@
 // It gets Cortex's screen tools, and a `claude_code` tool to hand bigger jobs
 // to Claude Code (which uses your Claude subscription).
 import { z } from 'zod';
-import { VOICE_PROMPT } from './agent.js';
+import { VOICE_PROMPT, ASKS_ITSELF } from './agent.js';
 
 const MAX_STEPS = 10;
 
@@ -99,14 +99,14 @@ export class LocalAgent {
 
     const fullName = `mcp__cortex__${name}`;
     const c = this.cfg.claude;
-    if (!(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || this.sessionAllow.has(fullName))) {
+    if (!(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || ASKS_ITSELF.has(fullName) || this.sessionAllow.has(fullName))) {
       const answer = await this.askApproval({ toolName: fullName, input: args }, signal);
       if (answer === 'always') this.sessionAllow.add(fullName);
       if (answer !== 'allow' && answer !== 'always') return { text: 'The user declined this action.' };
     }
     const parsed = z.object(tool.inputSchema).safeParse(args || {});
     if (!parsed.success) return { text: `Invalid arguments: ${parsed.error.message}` };
-    const result = await tool.handler(parsed.data, {});
+    const result = await tool.handler(parsed.data, { signal });
     const text = result.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
     const images = result.content.filter((b) => b.type === 'image').map((b) => b.data);
     return { text: text || 'Done.', images };

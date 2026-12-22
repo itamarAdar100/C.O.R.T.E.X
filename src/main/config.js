@@ -77,6 +77,17 @@ export const DEFAULTS = {
     idleMs: 10000, // wait for this much quiet first
   },
 
+  // Controlling the computer. A separate fast Claude session does it, whichever model you talk to.
+  control: {
+    model: 'claude-sonnet-5-6', // 'claude-opus-5-6' for hard jobs in complicated programs
+    effort: 'low', // higher thinks longer before every move
+    // 'task' = asks once before each job, and again before a risky step (sending, buying, deleting).
+    // 'risky' = starts at once and asks only before a risky step.
+    approval: 'task',
+    cursorSpeed: 'balanced', // the orange cursor: 'fast' | 'balanced' | 'calm'
+    shotWidth: 1366, // screenshot width; larger is sharper and slower
+  },
+
   claude: {
     model: 'claude-opus-5-6', // does the jobs that local models hand over; `models` sets the ones you talk to
     effort: 'medium', // 'low' answers faster, 'high' thinks harder
@@ -91,7 +102,7 @@ export const DEFAULTS = {
     // Tools that never need approval.
     autoAllowTools: [
       'Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'TodoWrite',
-      'mcp__cortex__screenshot', 'mcp__cortex__screen_info',
+      'mcp__cortex__screenshot',
       'mcp__cortex__memory_save', 'mcp__cortex__memory_search', 'mcp__cortex__memory_forget',
       'mcp__cortex__project_create', 'mcp__cortex__project_open', 'mcp__cortex__project_list',
     ],
