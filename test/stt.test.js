@@ -42,13 +42,17 @@ test('Hebrew goes to the Hebrew model, told that it is Hebrew', async () => {
 });
 
 test('English stays on the general model', async () => {
-  const { out, general } = await run({ he: 1, en: 5 });
+  const { out, general } = await run({ he: 4, en: 20 });
   assert.deepEqual(out, { text: 'general', language: 'en' });
   assert.equal(general.calls[0].language, 'en');
 });
 
 test('only the languages the user speaks are considered', async () => {
   assert.equal((await run({ ar: 9, he: 5, en: 1 })).out.language, 'he');
+});
+
+test('unclear Hebrew is not taken for English', async () => {
+  assert.equal((await run({ ar: 7, he: 3, en: 9.2 })).out.language, 'he');
 });
 
 test('the general model does Hebrew until the Hebrew model is ready', async () => {

@@ -4,6 +4,12 @@
 // speech is English, and Hebrew comes out wrong. So we ask the model which language it
 // hears first, then transcribe with the best model for that language.
 
+// Whisper leans towards English when speech is short or unclear, so English must win clearly.
+// Measured on FLEURS clips cut to 1-2 seconds: real English led Hebrew by 9 to 17,
+// while Hebrew mistaken for English led by at most 6 (2 s) or 9 (1.2 s).
+// If accented English comes out as Hebrew, lower this.
+const ENGLISH_LEAD = 8;
+
 // Asks Whisper which of `languages` (e.g. ['he', 'en']) is spoken. Only the start of the audio is used.
 export async function detectLanguage(asr, audio, languages, Tensor) {
   if (languages.length < 2) return languages[0];
@@ -17,14 +23,14 @@ export async function detectLanguage(asr, audio, languages, Tensor) {
   });
   // One decoder step: the score of each language token right after <|startoftranscript|>.
   const scores = logits.to('float32').data;
-  let best = null;
-  for (const lang of languages) {
-    const id = gen.lang_to_id?.[`<|${lang}|>`];
-    if (id === undefined) continue;
-    if (!best || scores[id] > best.score) best = { lang, score: scores[id] };
-  }
-  if (!best) throw new Error(`This speech model knows none of: ${languages.join(', ')}`);
-  return best.lang;
+  const known = languages
+    .map((lang) => ({ lang, score: scores[gen.lang_to_id?.[`<|${lang}|>`]] }))
+    .filter((k) => k.score !== undefined)
+    .sort((a, b) => b.score - a.score);
+  if (!known.length) throw new Error(`This speech model knows none of: ${languages.join(', ')}`);
+  const other = known.find((k) => k.lang !== 'en');
+  if (known[0].lang === 'en' && other && known[0].score - other.score < ENGLISH_LEAD) return other.lang;
+  return known[0].lang;
 }
 
 // load(modelId) -> promise of a pipeline. ready(modelId) -> the pipeline if it is loaded, else null.
