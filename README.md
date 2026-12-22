@@ -26,7 +26,7 @@
 | Part | Default (free) | Paid upgrade (one setting) |
 |---|---|---|
 | Brain | Your **Claude subscription** through Claude Code's login, or **free local models** in Ollama | `claude.useApiKey: true` + `ANTHROPIC_API_KEY` |
-| Speech to text | **Local Whisper** on your PC (private, offline after a one-time ~1 GB download), or **Groq's free tier** if you add a free `GROQ_API_KEY` | `stt.provider: "openai"` or `"elevenlabs"` |
+| Speech to text | **Local Whisper** on your PC, with a model trained on Hebrew for Hebrew (private, offline after a one-time ~3.2 GB download), or **Groq's free tier** if you add a free `GROQ_API_KEY` | `stt.provider: "openai"` or `"elevenlabs"` |
 | Text to speech | **Microsoft Edge neural voices** (Avri / Hila for Hebrew), with a fallback to the built-in Windows voices | `tts.provider: "openai"` or `"elevenlabs"` |
 
 Even if `ANTHROPIC_API_KEY` is set on your PC, Cortex ignores it by default, so it never bills an API account by accident.
@@ -82,10 +82,10 @@ Settings live in `%APPDATA%\cortex\config.json` (tray menu > **Open settings fol
 - **Connect MCP servers:** add them under `claude.mcpServers`, in the same shape as Claude Code's `.mcp.json`. MCP servers you already set up in Claude Code (user settings) load too.
 - **Sub-agents:** define them under `claude.agents`. One example agent, `researcher`, is included.
 - **Models list:** `models` holds the brains with their spoken nicknames (`aliases`), and `brain` is the active one. Any model installed in Ollama shows up automatically.
-- **Claude model / speed:** `claude.model` (default `claude-opus-5-5`) and `claude.effort` (`low` answers faster).
+- **Claude models:** Opus 5.6 (default), Sonnet 5.6 and Haiku 5.5 are in `models`; say *"switch to Sonnet"* / *"תעבור להייקו"*. They share one conversation. `claude.effort: "low"` answers faster. `claude.model` is the one that does jobs handed over by local models.
 - **Approvals:** `claude.approvalMode: "auto"` turns off the prompts. Only do that if you fully trust what you ask it to do.
 - **Voices:** `tts.edgeVoiceHebrew` (`he-IL-AvriNeural` or `he-IL-HilaNeural`) and `tts.edgeVoiceEnglish`.
-- **Smaller local speech model:** `stt.localModel: "onnx-community/whisper-small"` is faster on weak PCs, with lower Hebrew accuracy.
+- **Local speech models:** `stt.localModel` works out whether you spoke Hebrew or English and transcribes English; `stt.localModelHebrew` ([ivrit.ai](https://huggingface.co/ivrit-ai)) transcribes Hebrew. On weak PCs, set `localModel` to `"onnx-community/whisper-small"`, and `localModelHebrew` to `""` to use one model for both (less accurate). `stt.languages` lists the languages you speak.
 
 ## How it works
 
@@ -114,6 +114,7 @@ I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech
 | `src/renderer/orb.js` | WebGL "aurora lens" shader, with a Canvas 2D fallback |
 | `src/renderer/app.js` | Mic recording, silence detection, playback queue, panel |
 | `src/renderer/stt-worker.js` | Local Whisper (transformers.js, WebGPU or CPU) |
+| `src/renderer/stt-core.js` | Works out the spoken language and picks the speech model for it |
 
 ## Development
 
@@ -127,7 +128,7 @@ npm run check   # syntax check of the main process
 
 - Screen control works on the **primary monitor** only.
 - The free Edge voices use an unofficial Microsoft endpoint. If it stops working, Cortex falls back to the built-in Windows voices. For Hebrew there, install the Hebrew speech pack (Settings > Time & language > Speech).
-- The local Whisper model downloads once, on first use (about 1 GB). On PCs without a decent GPU, use Groq or `whisper-small`.
+- The two local speech models download once, on first start (about 1.6 GB each), and use about that much graphics memory each. Until the Hebrew one is ready, the general one handles Hebrew. On PCs without a decent GPU, use Groq or `whisper-small`.
 - **Claude Projects on claude.ai:** I couldn't find a public API for creating claude.ai Projects, so Cortex can't make one there automatically. Cortex projects are Claude Code projects instead: the same idea (instructions, memory, files), on your PC, for free.
 - Small open-source models are much weaker than Claude, especially in Hebrew and with screen control. Each brain keeps its own conversation history.
 - There's no wake word yet. Use the hotkey or click the orb.

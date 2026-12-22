@@ -31,6 +31,7 @@ export class CortexAgent {
     this.askApproval = askApproval;
     this.getContext = getContext || (() => ({ cwd: cfg.claude.workspace, prompt: '' }));
     this.sessions = new Map(); // one Claude Code session per folder (project)
+    this.model = null; // the picked Claude model; null = cfg.claude.model
     this.abort = null;
     this.sessionAllow = new Set();
   }
@@ -100,7 +101,7 @@ export class CortexAgent {
         options: {
           abortController: abort,
           cwd: ctx.cwd,
-          model: c.model,
+          model: this.model || c.model,
           effort: c.effort,
           resume: this.sessions.get(ctx.cwd) || undefined,
           includePartialMessages: true,

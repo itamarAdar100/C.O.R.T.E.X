@@ -25,9 +25,19 @@ export function parseModelCommand(text) {
   return null;
 }
 
+const CLAUDE_WORDS = ['claude', 'cloud', 'קלוד'];
+
 // Finds the model a free-text query refers to, or null.
 export function matchModel(query, models) {
-  const q = norm(query);
+  const words = norm(query).split(' ').filter(Boolean);
+  // "claude sonnet" is Sonnet; "claude" alone is the first Claude model.
+  const rest = words.filter((w) => !CLAUDE_WORDS.includes(w)).join(' ');
+  const specific = matchName(rest, models);
+  if (specific || rest.length === words.join(' ').length) return specific;
+  return models.find((m) => m.type === 'claude') || null;
+}
+
+function matchName(q, models) {
   if (!q) return null;
   for (const m of models) {
     const names = [m.id, m.label, m.model, ...(m.aliases || [])].filter(Boolean).map(norm);
@@ -70,7 +80,10 @@ export class Brains {
   }
 
   get current() {
-    if (this.active.type === 'claude') return this.claude;
+    if (this.active.type === 'claude') {
+      this.claude.model = this.active.model;
+      return this.claude;
+    }
     let agent = this.locals.get(this.active.id);
     if (!agent) {
       agent = new LocalAgent(this.cfg, {

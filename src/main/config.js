@@ -17,11 +17,15 @@ export const DEFAULTS = {
     // 'groq'  = Whisper large-v3 on Groq's free tier (needs a free GROQ_API_KEY).
     // 'openai' | 'elevenlabs' = paid.
     provider: 'auto',
+    // Local: `localModel` hears which language you speak and transcribes English.
+    // Hebrew goes to `localModelHebrew`, trained by ivrit.ai on Hebrew speech. '' = one model for both.
     localModel: 'onnx-community/whisper-large-v3-turbo', // smaller/faster: 'onnx-community/whisper-small'
+    localModelHebrew: 'ivrit-ai/whisper-large-v3-turbo-onnx',
+    languages: ['he', 'en'], // the languages you speak; local speech recognition picks between these
     groqModel: 'whisper-large-v3',
     openaiModel: 'gpt-4o-transcribe',
     elevenlabsModel: 'scribe_v1',
-    // Biases recognition towards the languages the user speaks.
+    // Cloud providers only: biases recognition towards the languages the user speaks.
     hint: 'The speaker talks in Hebrew or English, sometimes mixing both.',
   },
 
@@ -46,7 +50,10 @@ export const DEFAULTS = {
   // can also be picked by its name, e.g. "/model mistral".
   brain: 'claude',
   models: [
-    { id: 'claude', label: 'Claude', type: 'claude', aliases: ['claude', 'קלוד', 'cloud'] },
+    // "claude" on its own means the first Claude model. All of them share one conversation.
+    { id: 'claude', label: 'Claude Opus 5.6', type: 'claude', model: 'claude-opus-5-6', aliases: ['opus', 'אופוס'] },
+    { id: 'sonnet', label: 'Claude Sonnet 5.6', type: 'claude', model: 'claude-sonnet-5-6', aliases: ['sonnet', 'סונט', 'סונטה', 'סונאט'] },
+    { id: 'haiku', label: 'Claude Haiku 5.5', type: 'claude', model: 'claude-haiku-5-5', aliases: ['haiku', 'הייקו', 'האיקו', 'היקו'] },
     { id: 'qwen', label: 'Qwen 3', type: 'ollama', model: 'qwen3:8b', aliases: ['qwen', 'קוון', 'קווין', 'queen'] },
     { id: 'gemma', label: 'Gemma 3', type: 'ollama', model: 'gemma3:12b', aliases: ['gemma', 'גמה', "ג'מה", 'ג׳מה'] },
     { id: 'llama', label: 'Llama 3.2', type: 'ollama', model: 'llama3.2', aliases: ['llama', 'לאמה', 'יאמה'] },
@@ -59,7 +66,7 @@ export const DEFAULTS = {
   projects: { root: '' },
 
   claude: {
-    model: 'claude-opus-5-5',
+    model: 'claude-opus-5-6', // does the jobs that local models hand over; `models` sets the ones you talk to
     effort: 'medium', // 'low' answers faster, 'high' thinks harder
     // false = always use your Claude subscription (the login from Claude Code), even if
     // ANTHROPIC_API_KEY is set. true = allow a paid API key.

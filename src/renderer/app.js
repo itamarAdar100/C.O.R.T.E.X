@@ -348,7 +348,7 @@ function getWorker() {
     const m = e.data;
     if (m.type === 'progress') {
       if (!progressEl) progressEl = addEl('tool', '', 'ltr');
-      progressEl.textContent = `⬇ Downloading speech model (one time): ${m.file} ${m.pct}%`;
+      progressEl.textContent = `⬇ Downloading speech models (one time): ${m.file} ${m.pct}%`;
       return;
     }
     if (m.type === 'ready') {
@@ -373,7 +373,7 @@ async function localTranscribe(blob) {
   const id = ++workerSeq;
   return new Promise((resolve, reject) => {
     workerJobs.set(id, { resolve, reject });
-    getWorker().postMessage({ id, type: 'transcribe', model: cfg.stt.localModel, audio: samples });
+    getWorker().postMessage({ id, type: 'transcribe', stt: cfg.stt, audio: samples });
   });
 }
 
@@ -523,6 +523,6 @@ api.onProjectChanged(showProjects);
   showBrains(await api.listBrains());
   showProjects(await api.listProjects());
   $('hint-key').textContent = cfg.hotkeys.talk.replace('Control', 'Ctrl');
-  // Warm up the local speech model in the background so the first command is fast.
-  if (cfg.stt.provider === 'local') getWorker().postMessage({ type: 'preload', model: cfg.stt.localModel });
+  // Warm up the local speech models in the background so the first command is fast.
+  if (cfg.stt.provider === 'local') getWorker().postMessage({ type: 'preload', stt: cfg.stt });
 })();

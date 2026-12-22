@@ -202,7 +202,12 @@ function saveBrain(id) {
 
 function registerIpc() {
   ipcMain.handle('config:get', () => ({
-    stt: { provider: cfg.stt.provider, localModel: cfg.stt.localModel },
+    stt: {
+      provider: cfg.stt.provider,
+      localModel: cfg.stt.localModel,
+      localModelHebrew: cfg.stt.localModelHebrew,
+      languages: cfg.stt.languages,
+    },
     listening: cfg.listening,
     ui: { orbSize: cfg.ui.orbSize, speakReplies: cfg.ui.speakReplies },
     hotkeys: cfg.hotkeys,
@@ -282,7 +287,7 @@ function registerIpc() {
         const { installed } = await brains.refresh();
         const names = brains.models.map((m) => (m.id === brains.active.id ? `${m.label} (${he ? 'פעיל' : 'active'})` : m.label));
         let reply = he ? `המודלים הזמינים: ${names.join(', ')}.` : `Available models: ${names.join(', ')}.`;
-        if (!installed.length) reply += he ? ' אולמה לא פועל כרגע, אז רק קלוד זמין.' : ' Ollama is not running right now, so only Claude is available.';
+        if (!installed.length) reply += he ? ' אולמה לא פועל כרגע, אז רק המודלים של קלוד זמינים.' : ' Ollama is not running right now, so only the Claude models are available.';
         handlers.onText(reply);
         handlers.onDone({ text: reply });
         send('brain:changed', brains.info());
