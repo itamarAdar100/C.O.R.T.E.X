@@ -30,7 +30,7 @@ test('toSpeakable strips markdown and links', () => {
 });
 
 test('key combos map to virtual keys', () => {
-  assert.deepEqual(keysToVk('ctrl+shift+esc'), ['11', '10', '1b']);
-  assert.deepEqual(keysToVk('win+d'), ['5b', '44']);
+  assert.deepEqual(keysToVk('ctrl+shift+esc'), [0x11, 0x10, 0x1b]);
+  assert.deepEqual(keysToVk('win+d'), [0x5b, 0x44]);
   assert.throws(() => keysToVk('ctrl+banana'));
 });

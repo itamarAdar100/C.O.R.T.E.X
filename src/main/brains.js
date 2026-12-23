@@ -2,6 +2,7 @@
 // recognises "switch model" commands, spoken or typed, in English and Hebrew.
 import { CortexAgent } from './agent.js';
 import { LocalAgent, listOllamaModels } from './localAgent.js';
+import { LiveAgent } from './liveAgent.js';
 
 const norm = (s) => s.toLowerCase().replace(/[.,!?;:"“”'׳״()]/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -35,9 +36,19 @@ export function parseQuit(text) {
     || /^(?:קורטקס )?(?:תיסגר|תסגר|היסגר|תיכבה)$/.test(t);
 }
 
+const CLAUDE_WORDS = ['claude', 'cloud', 'קלוד'];
+
 // Finds the model a free-text query refers to, or null.
 export function matchModel(query, models) {
-  const q = norm(query);
+  const words = norm(query).split(' ').filter(Boolean);
+  // "claude sonnet" is Sonnet; "claude" alone is the first Claude model.
+  const rest = words.filter((w) => !CLAUDE_WORDS.includes(w)).join(' ');
+  const specific = matchName(rest, models);
+  if (specific || rest.length === words.join(' ').length) return specific;
+  return models.find((m) => m.type === 'claude') || null;
+}
+
+function matchName(q, models) {
   if (!q) return null;
   for (const m of models) {
     const names = [m.id, m.label, m.model, ...(m.aliases || [])].filter(Boolean).map(norm);
@@ -48,7 +59,10 @@ export function matchModel(query, models) {
 
 export class Brains {
   // tools: all Cortex tools (screen, memory, projects). cortexServer: the same tools as an MCP server for Claude.
-  constructor(cfg, { tools, cortexServer, askApproval, getContext }) {
+  // onLive: events from a live (voice-to-voice) model. switchModel: lets that model hand over to another one.
+  constructor(cfg, { tools, cortexServer, askApproval, getContext, onLive, switchModel }) {
+    this.onLive = onLive;
+    this.switchModel = switchModel;
     this.cfg = cfg;
     this.computerTools = tools;
     this.askApproval = askApproval;
@@ -79,28 +93,47 @@ export class Brains {
     };
   }
 
+  get isLive() {
+    return this.active.type === 'live';
+  }
+
   get current() {
-    if (this.active.type === 'claude') return this.claude;
+    if (this.active.type === 'claude') {
+      this.claude.model = this.active.model;
+      return this.claude;
+    }
     let agent = this.locals.get(this.active.id);
     if (!agent) {
-      agent = new LocalAgent(this.cfg, {
+      const shared = {
         model: this.active.model,
-        computerTools: this.computerTools,
         askApproval: this.askApproval,
         getContext: this.getContext,
         delegate: (task, signal) => this.claudeWorker.runTask(task, signal),
-      });
+      };
+      agent = this.isLive
+        ? new LiveAgent(this.cfg, { ...shared, tools: this.computerTools, emit: this.onLive, switchModel: this.switchModel })
+        : new LocalAgent(this.cfg, { ...shared, computerTools: this.computerTools });
       this.locals.set(this.active.id, agent);
     }
     return agent;
   }
 
+  // For the automatic memory. local: id of a local model that was talked to, or null to use Claude.
+  extract({ local, ...ask }) {
+    const agent = local && this.locals.get(local);
+    if (local && !agent) throw new Error(`${local} is not available.`);
+    return agent ? agent.askJson(ask) : this.claude.askJson({ ...ask, model: this.cfg.memory.model });
+  }
+
+  async findModel(query) {
+    const m = matchModel(query, this.models);
+    if (m) return m;
+    await this.refresh();
+    return matchModel(query, this.models);
+  }
+
   async switchTo(query) {
-    let m = matchModel(query, this.models);
-    if (!m) {
-      await this.refresh();
-      m = matchModel(query, this.models);
-    }
+    const m = await this.findModel(query);
     if (!m) return null;
     this.stopAll();
     this.active = m;

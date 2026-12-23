@@ -1,14 +1,18 @@
 // Cortex main process: the floating orb window, hotkeys, tray, and the bridge
 // between the renderer (mic, animation, panel) and Claude + voice services.
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, screen, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, Tray, nativeImage, screen, session, shell } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, saveUiState, saveTopLevel } from './config.js';
-import { Brains, parseModelCommand, parseQuit } from './brains.js';
+import { Brains, parseModelCommand, parseQuit, matchModel } from './brains.js';
 import { isHebrew } from './speechText.js';
-import { createComputerTools } from './computer.js';
+import { createComputerTools, openTarget } from './computer.js';
+import { ScreenControl } from './control.js';
+import { ControlAgent, isScreenCommand } from './controlAgent.js';
+import { CursorWindow } from './cursorWindow.js';
 import { WinInput } from './winInput.js';
 import { MemoryStore, memoryTools } from './memory.js';
+import { MemoryKeeper } from './memoryKeeper.js';
 import { ProjectManager, projectTools, parseProjectCommand, parseRemember } from './projects.js';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { transcribe, synthesize } from './voice.js';
@@ -23,9 +27,12 @@ let cfg;
 let win;
 let tray;
 let brains;
-let computer;
+let control;
+let pilot; // drives the screen
+let cursor;
 let projects;
 let memory;
+let keeper;
 let panelOpen = false;
 let panelBelow = false; // the orb is in the top half of the screen, so the panel hangs under it
 let orbHome = null; // where the orb was before the panel opened
@@ -152,7 +159,7 @@ function createTray() {
     { label: `Show / hide text panel (${cfg.hotkeys.togglePanel})`, click: () => setPanel(!panelOpen) },
     { label: `Show / hide Cortex (${cfg.hotkeys.toggleVisible})`, click: toggleVisible },
     { type: 'separator' },
-    { label: 'New conversation', click: () => { interrupt(); brains.newConversation(); send('agent:reset'); } },
+    { label: 'New conversation', click: () => { interrupt(); newConversation(); send('agent:reset'); } },
     { label: 'Open settings folder', click: () => shell.openPath(app.getPath('userData')) },
     { label: 'Open projects folder', click: () => shell.openPath(cfg.projects.root) },
     { label: 'Open memory file', click: () => shell.openPath(path.join(app.getPath('userData'), 'memory')) },
@@ -175,10 +182,20 @@ function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
-function interrupt() {
+function resetSpeech() {
   turn++;
   chunker = new SentenceChunker();
   ttsChain = Promise.resolve();
+}
+
+function newConversation() {
+  brains.newConversation();
+  pilot.newConversation();
+}
+
+function interrupt() {
+  resetSpeech();
+  pilot?.stop();
   brains?.stopAll();
   for (const [, p] of pendingApprovals) p.resolve('deny');
   pendingApprovals.clear();
@@ -198,7 +215,8 @@ function queueSpeech(sentence) {
   });
 }
 
-function askApproval({ toolName, input }, signal) {
+// once: there is no "always" for this one.
+function askApproval({ toolName, input, once }, signal) {
   return new Promise((resolve) => {
     const id = ++approvalSeq;
     pendingApprovals.set(id, { resolve });
@@ -207,7 +225,7 @@ function askApproval({ toolName, input }, signal) {
       resolve('deny');
     });
     if (!panelOpen) setPanel(true);
-    send('approval:request', { id, toolName, input: summarizeInput(toolName, input) });
+    send('approval:request', { id, toolName, once: !!once, input: summarizeInput(toolName, input) });
   });
 }
 
@@ -215,8 +233,14 @@ function summarizeInput(toolName, input) {
   if (!input) return '';
   if (toolName === 'Bash') return String(input.command || '');
   if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(toolName)) return String(input.file_path || input.notebook_path || '');
+  if (toolName === 'mcp__cortex__act') return input.confirm || describeSteps(input.steps || []);
+  if (toolName === 'mcp__cortex__control_computer') return String(input.task || '');
   const s = JSON.stringify(input);
   return s.length > 400 ? `${s.slice(0, 400)}…` : s;
+}
+
+function describeSteps(steps) {
+  return steps.map((s) => (s.text || s.keys ? `${s.do} ${s.text || s.keys}` : s.do.replace('_', ' '))).join(', ');
 }
 
 function projectInfo() {
@@ -235,11 +259,39 @@ function saveBrain(id) {
   saveTopLevel(cfg, { brain: id });
 }
 
+// Events from a live (voice-to-voice) model.
+function onLive(e) {
+  keeper.onLive(e);
+  send('live:event', e.type === 'tool' ? { type: 'tool', name: e.name, detail: summarizeInput(e.name, e.input) } : e);
+}
+
+// A live model was asked, by voice, to hand over to another model.
+async function switchFromLive(query, lastUserText) {
+  const m = await brains.findModel(query);
+  if (!m) return `No model matches "${query}". Available: ${brains.models.map((x) => x.label).join(', ')}.`;
+  if (m.id === brains.active.id) return `You are already ${m.label}.`;
+  interrupt();
+  brains.active = m;
+  saveBrain(m.id);
+  send('brain:changed', brains.info());
+  const text = isHebrew(lastUserText) ? `עברתי ל-${m.label}.` : `Switched to ${m.label}.`;
+  send('agent:text', text);
+  queueSpeech(text);
+  const myTurn = turn;
+  ttsChain.then(() => myTurn === turn && send('agent:done', { aborted: false }));
+  return text;
+}
+
 // ---------- IPC ----------
 
 function registerIpc() {
   ipcMain.handle('config:get', () => ({
-    stt: { provider: cfg.stt.provider, localModel: cfg.stt.localModel },
+    stt: {
+      provider: cfg.stt.provider,
+      localModel: cfg.stt.localModel,
+      localModelHebrew: cfg.stt.localModelHebrew,
+      languages: cfg.stt.languages,
+    },
     listening: cfg.listening,
     ui: { orbSize: cfg.ui.orbSize, speakReplies: cfg.ui.speakReplies, hideWhenIdle: cfg.ui.hideWhenIdle },
     hotkeys: cfg.hotkeys,
@@ -252,6 +304,17 @@ function registerIpc() {
 
   ipcMain.on('agent:send', async (_e, text) => {
     if (parseQuit(text)) return app.quit();
+    keeper.busy();
+    // A message typed during a live conversation joins it instead of ending it. Live models have
+    // their own memory and project tools, so only "switch model" is handled here.
+    const mc = brains.isLive && parseModelCommand(text);
+    if (brains.isLive && !(mc && (mc.kind === 'list' || matchModel(mc.query, brains.models)))) {
+      resetSpeech();
+      brains.current.sendText(text);
+      keeper.add({ user: text }); // typed text is not in the live transcript
+      send('agent:done', { aborted: false });
+      return;
+    }
     interrupt();
     const myTurn = turn;
     const live = () => myTurn === turn;
@@ -263,11 +326,15 @@ function registerIpc() {
       },
       onTool: (t) => live() && send('agent:tool', { name: t.name, detail: summarizeInput(t.name, t.input) }),
       onDone: (r) => {
+        keeper.quiet();
         if (!live()) return;
         for (const s of chunker.flush()) queueSpeech(s);
         ttsChain.then(() => live() && send('agent:done', { aborted: !!r.aborted }));
       },
-      onError: (err) => live() && send('agent:error', { message: err.message }),
+      onError: (err) => {
+        keeper.quiet();
+        if (live()) send('agent:error', { message: err.message });
+      },
     };
 
     const he = isHebrew(text);
@@ -322,7 +389,7 @@ function registerIpc() {
         const { installed } = await brains.refresh();
         const names = brains.models.map((m) => (m.id === brains.active.id ? `${m.label} (${he ? 'פעיל' : 'active'})` : m.label));
         let reply = he ? `המודלים הזמינים: ${names.join(', ')}.` : `Available models: ${names.join(', ')}.`;
-        if (!installed.length) reply += he ? ' אולמה לא פועל כרגע, אז רק קלוד זמין.' : ' Ollama is not running right now, so only Claude is available.';
+        if (!installed.length) reply += he ? ' אולמה לא פועל כרגע, אז רק המודלים של קלוד זמינים.' : ' Ollama is not running right now, so only the Claude models are available.';
         handlers.onText(reply);
         handlers.onDone({ text: reply });
         send('brain:changed', brains.info());
@@ -339,7 +406,25 @@ function registerIpc() {
       }
       // Not a known model: treat it as a normal request.
     }
-    brains.current.send(text, handlers);
+    // "click Save" / "תגלול למטה": straight to the screen, without a round through the main model.
+    if (isScreenCommand(text)) {
+      try {
+        const done = await pilot.run(text);
+        brains.current.note?.(`the user asked "${text}", and the screen pilot answered "${done}"`);
+        if (live()) reply(done);
+      } catch (err) {
+        handlers.onError(err);
+      }
+      return;
+    }
+    const local = brains.active.type === 'ollama' ? brains.active.id : null;
+    brains.current.send(text, {
+      ...handlers,
+      onDone: (r) => {
+        keeper.add({ user: text, assistant: r.text, local });
+        handlers.onDone(r);
+      },
+    });
   });
 
   ipcMain.handle('brain:list', async () => {
@@ -367,8 +452,12 @@ function registerIpc() {
   });
   ipcMain.on('project:openFolder', () => shell.openPath(projects.active?.dir || cfg.projects.root));
 
+  ipcMain.on('live:start', () => brains.isLive && brains.current.start());
+  ipcMain.on('live:audio', (_e, pcm) => brains.isLive && brains.current.audio(pcm));
+  ipcMain.on('live:micOff', () => brains.isLive && brains.current.micOff());
+
   ipcMain.on('agent:stop', () => interrupt());
-  ipcMain.on('agent:new', () => { interrupt(); brains.newConversation(); });
+  ipcMain.on('agent:new', () => { interrupt(); newConversation(); });
 
   ipcMain.on('approval:answer', (_e, { id, answer }) => {
     const p = pendingApprovals.get(id);
@@ -414,38 +503,61 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'media'));
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'media');
 
-  computer = createComputerTools({
-    beforeShot: async () => { win?.setOpacity(0); await new Promise((r) => setTimeout(r, 120)); },
-    afterShot: async () => { win?.setOpacity(1); },
+  const input = new WinInput();
+  cursor = new CursorWindow(APP_DIR);
+  control = new ScreenControl(cfg, {
+    electron: { screen, clipboard, nativeImage },
+    input,
+    cursor,
+    ownWindow: () => (win && !win.isDestroyed() ? win : null),
+    open: openTarget,
+    onChange: ({ active }) => send('control:state', { active }),
+    onUserStop: () => {
+      interrupt();
+      send('control:state', { active: false, stopped: true });
+    },
+  });
+  pilot = new ControlAgent(cfg, {
+    control,
+    askApproval,
+    onStep: ({ name, input: i }) => send('agent:tool', { name: `mcp__cortex__${name}`, detail: summarizeInput(`mcp__cortex__${name}`, i) }),
   });
   projects = new ProjectManager(cfg, (id) => saveTopLevel(cfg, { project: id }));
   memory = new MemoryStore(path.join(app.getPath('userData'), 'memory'), projects);
 
   // All of Cortex's own tools, offered to Claude as one in-process MCP server ("cortex")
   // and to open-source models directly.
-  const tools = [...computer.tools, ...memoryTools(memory), ...projectTools(projects, openProject)];
+  const tools = [...createComputerTools({ control, pilot }), ...memoryTools(memory), ...projectTools(projects, openProject)];
   const cortexServer = createSdkMcpServer({
     name: 'cortex',
-    version: '0.3.0',
+    version: '0.4.0',
     alwaysLoad: true, // keep Cortex's tools ready, with no tool-search round trip
     instructions:
-      'Cortex tools: screen control (take a screenshot first, act, then screenshot again to verify; coordinates are in the ' +
-      'pixel space of the latest screenshot), long-term memory, and projects.',
+      'Cortex tools: control_computer does whole jobs on the screen, screenshot looks at it; long-term memory; projects.',
     tools,
   });
   const getContext = () => ({
     cwd: projects.active?.dir || cfg.claude.workspace,
     prompt: memory.promptBlock() + projects.promptBlock(),
   });
-  brains = new Brains(cfg, { tools, cortexServer, askApproval, getContext });
+  brains = new Brains(cfg, { tools, cortexServer, askApproval, getContext, onLive, switchModel: switchFromLive });
   brains.refresh();
+  keeper = new MemoryKeeper(cfg, {
+    memory,
+    projects,
+    extract: async (ask) => brains.extract(ask),
+    onSaved: (items) => send('memory:saved', items),
+  });
 
   registerIpc();
   createWindow();
   createTray();
 
-  keyWatch = new WinInput();
-  if (process.platform === 'win32') keyWatch.warmUp().catch((err) => console.warn('[hotkeys]', err.message));
+  keyWatch = input; // hold to talk watches the key release with the same Windows calls
+  // Everything the first job on the screen needs, ready before it is asked for.
+  cursor.create();
+  pilot.prepare();
+  if (process.platform === 'win32') input.warmUp();
 
   const keys = [
     [cfg.hotkeys.hold, onHoldHotkey],
@@ -459,9 +571,19 @@ app.whenReady().then(() => {
 });
 
 app.on('second-instance', () => send('ui:toggleVisible', { show: true }));
+// Save what is still waiting before closing, but never hold up quitting for long.
+app.on('before-quit', (e) => {
+  if (!keeper?.pending.length) return;
+  e.preventDefault();
+  win?.hide();
+  Promise.race([keeper.flush(), new Promise((r) => setTimeout(r, 12000))]).then(() => {
+    keeper = null;
+    app.quit();
+  });
+});
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
-  computer?.dispose();
-  keyWatch?.dispose();
+  pilot?.dispose();
+  cursor?.dispose();
 });
 app.on('window-all-closed', () => app.quit());

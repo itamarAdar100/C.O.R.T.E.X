@@ -1,11 +1,14 @@
 // Cortex UI: orb interaction, microphone + voice activity detection,
 // speech playback, and the optional text panel.
 import { Orb } from './orb.js';
+import { LiveVoice } from './live.js';
+import { ControlTint } from './control-tint.js';
 
 const api = window.cortex;
 const $ = (id) => document.getElementById(id);
 
 const orb = new Orb($('orb'));
+const tint = new ControlTint($('orb'));
 const ui = {
   panel: $('panel'),
   messages: $('messages'),
@@ -21,6 +24,7 @@ let speak = true;
 let currentBubble = null;
 let currentText = '';
 let agentDone = true;
+let controlling = false; // Cortex is moving the mouse and typing
 
 // ---------- State ----------
 
@@ -29,9 +33,11 @@ const STATUS_TEXT = { idle: '', listening: 'listening…', transcribing: 'hearin
 function setState(s) {
   state = s;
   orb.setState(s === 'transcribing' ? 'thinking' : s);
-  ui.status.textContent = STATUS_TEXT[s] ?? '';
-  ui.status.classList.toggle('show', !!STATUS_TEXT[s]);
+  const label = controlling && s === 'thinking' ? 'esc esc to stop' : STATUS_TEXT[s];
+  ui.status.textContent = label ?? '';
+  ui.status.classList.toggle('show', !!label);
   ui.micBtn.classList.toggle('rec', s === 'listening');
+  ui.panel.dataset.state = s; // drives the ring in the panel header
   if (s === 'idle' || s === 'thinking') orb.setLevel(0);
   if (s === 'idle') tuckSoon();
   else untuck();
@@ -59,7 +65,7 @@ function tuckSoon(delay = 1500) {
 }
 
 async function tuck() {
-  const busy = () => state !== 'idle' || panelIsOpen || hovering || down || holding;
+  const busy = () => state !== 'idle' || panelIsOpen || hovering || down || holding || controlling || live.engaged;
   if (tucked || busy()) return;
   await api.goToTop();
   if (tucked || busy()) return;
@@ -141,6 +147,7 @@ function sendToCortex(text) {
   startCortexBubble();
   agentDone = false;
   setState('thinking');
+  live.stopAudio();
   api.send(text);
 }
 
@@ -151,57 +158,82 @@ api.onText((delta) => {
   scrollDown();
 });
 
-api.onTool(({ name, detail }) => {
+function addTool(name, detail) {
   const pretty = name.replace(/^mcp__cortex__/, 'screen: ').replace(/^mcp__([^_]+)__/, '$1: ');
-  addEl('tool', `⚙ <b>${escapeHtml(pretty)}</b> ${escapeHtml(detail || '').slice(0, 140)}`, 'ltr');
+  addEl('tool', `<b>${escapeHtml(pretty)}</b> ${escapeHtml(detail || '').slice(0, 140)}`, 'ltr');
+}
+
+api.onTool(({ name, detail }) => {
+  addTool(name, detail);
   if (state !== 'speaking') setState('thinking');
 });
 
-api.onDone(({ aborted }) => {
+// Orange orb while Cortex controls the computer.
+api.onControl(({ active, stopped }) => {
+  controlling = active;
+  tint.set(active);
+  if (stopped) finishReply();
+  if (stopped && !live.engaged) setState('idle');
+  else setState(state);
+});
+
+function finishReply() {
   agentDone = true;
   if (currentBubble) {
     currentBubble.classList.remove('typing');
     if (!currentText.trim()) currentBubble.remove();
   }
   currentBubble = null;
-  if (aborted) return;
+}
+
+// Cortex decided by itself that something is worth remembering.
+api.onMemorySaved((items) => {
+  for (const { fact, replaced } of items) {
+    addEl('tool', `<b>${replaced ? 'memory updated' : 'remembered'}</b> <bdi>${escapeHtml(fact)}</bdi>`, 'ltr');
+  }
+});
+
+api.onDone(({ aborted }) => {
+  finishReply();
+  if (aborted || live.engaged) return;
   if (!playing && !audioQueue.length) setState('idle');
 });
 
 api.onError(({ message, soft }) => {
   addError(message);
   if (soft) return; // e.g. one sentence failed to speak; the reply continues
-  agentDone = true;
-  if (currentBubble) {
-    currentBubble.classList.remove('typing');
-    if (!currentText.trim()) currentBubble.remove();
-  }
-  currentBubble = null;
+  finishReply();
   flashError();
 });
 
 api.onReset(() => {
+  live.reset();
   ui.messages.innerHTML = '';
   setState('idle');
 });
 
 // ---------- Approvals ----------
 
-api.onApproval(({ id, toolName, input }) => {
+const APPROVAL_TITLE = {
+  mcp__cortex__control_computer: 'Let Cortex <b>control the computer</b> for this?',
+  mcp__cortex__act: '<b>Go ahead</b> with this step?',
+};
+
+api.onApproval(({ id, toolName, input, once }) => {
   const label = toolName.replace(/^mcp__cortex__/, 'Screen control: ').replace(/^mcp__([^_]+)__/, '$1: ');
   const el = addEl('approval', `
-    <div>Cortex wants to use <b>${escapeHtml(label)}</b></div>
+    <div class="ask">${APPROVAL_TITLE[toolName] || `Cortex wants to use <b>${escapeHtml(label)}</b>`}</div>
     <div class="what">${escapeHtml(input || '')}</div>
     <div class="row">
       <button class="yes" data-a="allow">Allow</button>
-      <button data-a="always">Always this chat</button>
+      ${once ? '' : '<button data-a="always">Always this chat</button>'}
       <button class="no" data-a="deny">Deny</button>
     </div>`, 'ltr');
   el.querySelectorAll('button').forEach((b) =>
     b.addEventListener('click', () => {
       api.answerApproval(id, b.dataset.a);
       el.classList.add('done');
-      el.insertAdjacentHTML('beforeend', `<div>${b.dataset.a === 'deny' ? 'Denied' : 'Allowed'}</div>`);
+      el.insertAdjacentHTML('beforeend', `<div class="verdict">${b.dataset.a === 'deny' ? 'Denied' : 'Allowed'}</div>`);
     }),
   );
   chime();
@@ -293,6 +325,7 @@ let rec = null; // { stream, recorder, chunks, analyser, ... }
 
 async function startListening(hold = false) {
   if (rec || starting) return;
+  if (isLive()) return live.start();
   starting = true;
   stopAudio();
   if (!agentDone) api.stop();
@@ -354,6 +387,7 @@ function vadLoop(r) {
 }
 
 function stopListening(cancel = false) {
+  if (isLive()) return cancel ? live.end() : live.release();
   if (!rec) return;
   rec.cancelled = cancel || !rec.heard;
   if (rec.recorder.state !== 'inactive') rec.recorder.stop();
@@ -401,7 +435,7 @@ function getWorker() {
     const m = e.data;
     if (m.type === 'progress') {
       if (!progressEl) progressEl = addEl('tool', '', 'ltr');
-      progressEl.textContent = `⬇ Downloading speech model (one time): ${m.file} ${m.pct}%`;
+      progressEl.textContent = `⬇ Downloading speech models (one time): ${m.file} ${m.pct}%`;
       return;
     }
     if (m.type === 'ready') {
@@ -426,9 +460,19 @@ async function localTranscribe(blob) {
   const id = ++workerSeq;
   return new Promise((resolve, reject) => {
     workerJobs.set(id, { resolve, reject });
-    getWorker().postMessage({ id, type: 'transcribe', model: cfg.stt.localModel, audio: samples });
+    getWorker().postMessage({ id, type: 'transcribe', stt: cfg.stt, audio: samples });
   });
 }
+
+// ---------- Gemini Live (voice-to-voice) ----------
+
+let activeType = '';
+const isLive = () => activeType === 'live';
+const live = new LiveVoice(api, {
+  view: { setState, setLevel: (v) => orb.setLevel(v), addEl, addError, addTool, escapeHtml, renderMarkdown, scrollDown, flashError },
+  output: () => ({ ctx: ctx(), node: outAnalyser }),
+  canSpeak: () => speak,
+});
 
 // ---------- Orb interaction: click, right-click, drag ----------
 
@@ -493,6 +537,7 @@ function holdStart() {
 function holdEnd() {
   if (!holding) return;
   holding = false;
+  if (isLive()) return stopListening(); // Gemini answers when the key is released
   const r = rec;
   // A short tail, so the last syllable isn't cut off.
   if (r?.hold) setTimeout(() => rec === r && stopListening(), 200);
@@ -531,6 +576,7 @@ $('btn-close').addEventListener('click', () => api.setPanel(false));
 $('btn-quit').addEventListener('click', () => api.quit());
 $('btn-new').addEventListener('click', () => {
   stopAudio();
+  live.reset();
   api.newConversation();
   ui.messages.innerHTML = '';
   agentDone = true;
@@ -539,9 +585,11 @@ $('btn-new').addEventListener('click', () => {
 ui.speakBtn.addEventListener('click', () => {
   speak = !speak;
   ui.speakBtn.classList.toggle('off', !speak);
-  ui.speakBtn.textContent = speak ? '🔊' : '🔇';
   api.setSpeak(speak);
-  if (!speak) stopAudio();
+  if (!speak) {
+    stopAudio();
+    live.stopAudio();
+  }
 });
 ui.micBtn.addEventListener('click', () => onOrbClick());
 
@@ -573,13 +621,15 @@ function showBrains(info) {
   for (const m of info.models) {
     const o = document.createElement('option');
     o.value = m.id;
-    o.textContent = m.type === 'claude' ? `${m.label} ☁` : `${m.label} ⌂`;
+    o.textContent = m.type === 'ollama' ? `${m.label} (local)` : m.label;
     if (m.id === info.active) {
       o.selected = true;
       activeLabel = m.label;
+      activeType = m.type;
     }
     modelSel.appendChild(o);
   }
+  if (!isLive()) live.reset();
   $('orb-wrap').title = `${activeLabel} · Click: talk / stop · Right-click: text panel · Drag: move`;
 }
 modelSel.addEventListener('focus', async () => showBrains(await api.listBrains()));
@@ -593,7 +643,7 @@ function showProjects(info) {
   projectSel.innerHTML = '';
   const none = document.createElement('option');
   none.value = '';
-  none.textContent = 'General (no project)';
+  none.textContent = 'No project';
   projectSel.appendChild(none);
   for (const p of info.projects) {
     const o = document.createElement('option');
@@ -616,11 +666,10 @@ api.onProjectChanged(showProjects);
   document.documentElement.style.setProperty('--orb-box', `${cfg.ui.orbSize + 28}px`);
   speak = cfg.ui.speakReplies;
   ui.speakBtn.classList.toggle('off', !speak);
-  ui.speakBtn.textContent = speak ? '🔊' : '🔇';
   showBrains(await api.listBrains());
   showProjects(await api.listProjects());
   $('hint-key').textContent = cfg.hotkeys.hold.replace('Control', 'Ctrl');
   tuckSoon(5000); // say hello first, then go away
-  // Warm up the local speech model in the background so the first command is fast.
-  if (cfg.stt.provider === 'local') getWorker().postMessage({ type: 'preload', model: cfg.stt.localModel });
+  // Warm up the local speech models in the background so the first command is fast.
+  if (cfg.stt.provider === 'local') getWorker().postMessage({ type: 'preload', stt: cfg.stt });
 })();

@@ -12,9 +12,10 @@ How to reply:
 - Keep spoken replies short and natural: one to three sentences unless they ask for detail.
 - No markdown tables or long lists in normal answers. Put code, commands or long content in a code block;
   it is shown in the panel and not read aloud, so say briefly what you put there.
-- Before acting on the screen, take a screenshot. After acting, take another one to confirm.
+- To do anything on the screen (click, type, use an app), hand the whole job to control_computer in one call; it sees the
+  screen, works fast and checks its own result. Use screenshot only to answer questions about what is on the screen.
 - For risky or irreversible actions (deleting files, sending messages, buying things), say what you are
-  about to do; the user will be asked to approve.
+  about to do; the user will be asked to approve. control_computer asks by itself.
 - You have Claude Code's tools (files, terminal, web) plus the mcp__cortex__* tools to see and control the screen,
   and sub-agents you can delegate to with the Agent tool.
 - You have long-term memory (memory_save / memory_search / memory_forget). Save lasting facts about the user and
@@ -22,6 +23,19 @@ How to reply:
 - The user organises work into projects (project_create / project_open / project_list). When they start something
   substantial and new, offer to create a project for it.
 `.trim();
+
+// Use the Claude subscription you are signed in to in Claude Code, not a paid API key, unless config says otherwise.
+export function claudeEnv(cfg) {
+  const env = { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: 'cortex/0.1.0' };
+  // Claude Code's own notes are per folder and other brains can't see them; Cortex's memory is the only one.
+  env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
+  env.MCP_TOOL_TIMEOUT = '3600000'; // a job on the screen, or waiting for your OK, can take longer than the usual minute
+  if (!cfg.claude.useApiKey) delete env.ANTHROPIC_API_KEY;
+  return env;
+}
+
+// Tools that ask for approval themselves.
+export const ASKS_ITSELF = new Set(['mcp__cortex__control_computer']);
 
 export class CortexAgent {
   // getContext() -> { cwd, prompt }: the current project folder and the memory/project text for the instructions.
@@ -31,8 +45,15 @@ export class CortexAgent {
     this.askApproval = askApproval;
     this.getContext = getContext || (() => ({ cwd: cfg.claude.workspace, prompt: '' }));
     this.sessions = new Map(); // one Claude Code session per folder (project)
+    this.model = null; // the picked Claude model; null = cfg.claude.model
     this.abort = null;
     this.sessionAllow = new Set();
+    this.notes = []; // what happened without this model, told to it with the next message
+  }
+
+  // Something was done for the user outside this conversation.
+  note(text) {
+    this.notes.push(text);
   }
 
   get busy() {
@@ -46,29 +67,49 @@ export class CortexAgent {
   newConversation() {
     this.sessions.clear();
     this.sessionAllow.clear();
+    this.notes = [];
   }
 
   stop() {
     this.abort?.abort();
   }
 
-  #env() {
-    // Use the Claude subscription you are signed in to in Claude Code, not a paid API key,
-    // unless config says otherwise.
-    const env = { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: 'cortex/0.1.0' };
-    if (!this.cfg.claude.useApiKey) delete env.ANTHROPIC_API_KEY;
-    return env;
-  }
-
   async #canUseTool(toolName, input, { signal }) {
     const c = this.cfg.claude;
-    if (c.approvalMode === 'auto' || c.autoAllowTools.includes(toolName) || this.sessionAllow.has(toolName)) {
+    if (c.approvalMode === 'auto' || c.autoAllowTools.includes(toolName) || ASKS_ITSELF.has(toolName) || this.sessionAllow.has(toolName)) {
       return { behavior: 'allow', updatedInput: input };
     }
     const answer = await this.askApproval({ toolName, input }, signal);
     if (answer === 'always') this.sessionAllow.add(toolName);
     if (answer === 'allow' || answer === 'always') return { behavior: 'allow', updatedInput: input };
     return { behavior: 'deny', message: 'The user declined this action.' };
+  }
+
+  // One question outside any conversation, with no tools; answers with JSON that fits the schema.
+  async askJson({ model, system, prompt, schema, signal }) {
+    const abort = new AbortController();
+    signal?.addEventListener('abort', () => abort.abort());
+    const q = query({
+      prompt,
+      options: {
+        abortController: abort,
+        cwd: this.cfg.claude.workspace,
+        model,
+        systemPrompt: system,
+        tools: [],
+        settingSources: [],
+        thinking: { type: 'disabled' },
+        persistSession: false,
+        outputFormat: { type: 'json_schema', schema },
+        env: claudeEnv(this.cfg),
+      },
+    });
+    for await (const msg of q) {
+      if (msg.type !== 'result') continue;
+      if (msg.subtype !== 'success' || msg.is_error) throw new Error(msg.errors?.join('; ') || msg.result || msg.subtype);
+      return msg.structured_output;
+    }
+    return null;
   }
 
   // Runs one task to completion and returns Claude's final text (used when an
@@ -93,14 +134,15 @@ export class CortexAgent {
     const ctx = this.getContext();
     let full = '';
     let sawDelta = false;
+    const before = this.notes.splice(0).map((n) => `[Meanwhile, without you: ${n}]\n`).join('');
 
     try {
       const q = query({
-        prompt: text,
+        prompt: before + text,
         options: {
           abortController: abort,
           cwd: ctx.cwd,
-          model: c.model,
+          model: this.model || c.model,
           effort: c.effort,
           resume: this.sessions.get(ctx.cwd) || undefined,
           includePartialMessages: true,
@@ -110,7 +152,7 @@ export class CortexAgent {
           settingSources: ['user', 'project'],
           mcpServers: { cortex: this.cortexServer, ...c.mcpServers },
           agents: c.agents,
-          env: this.#env(),
+          env: claudeEnv(this.cfg),
         },
       });
 

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { z } from 'zod';
-import { parseModelCommand, matchModel } from '../src/main/brains.js';
+import { Brains, parseModelCommand, matchModel } from '../src/main/brains.js';
 import { LocalAgent } from '../src/main/localAgent.js';
 import { DEFAULTS } from '../src/main/config.js';
 
@@ -19,6 +19,13 @@ test('spoken switch commands in English and Hebrew', () => {
     ['change the model to gemma', 'gemma'],
     ['go back to Claude', 'claude'],
     ['use llama', 'llama'],
+    ['switch to Opus 5.6', 'claude'],
+    ['Switch to Claude Sonnet.', 'sonnet'],
+    ['use haiku', 'haiku'],
+    ['switch to claude haiku 5.5', 'haiku'],
+    ['תעבור לסונט', 'sonnet'],
+    ['תעבור לקלוד הייקו', 'haiku'],
+    ['תחליף את המודל לאופוס', 'claude'],
     ['תעבור לקלוד', 'claude'],
     ['תחליף את המודל לקווין', 'qwen'],
     ["תשתמש בג'מה", 'gemma'],
@@ -29,6 +36,17 @@ test('spoken switch commands in English and Hebrew', () => {
     assert.equal(cmd?.kind, 'switch', text);
     assert.equal(matchModel(cmd.query, models)?.id, id, text);
   }
+});
+
+test('picking a Claude model changes the model, in the same conversation', async () => {
+  const b = new Brains({ ...structuredClone(DEFAULTS), brain: 'claude' }, { tools: [] });
+  const first = b.current;
+  assert.equal(first.model, 'claude-opus-5-6');
+  await b.switchTo('sonnet');
+  assert.equal(b.current, first);
+  assert.equal(b.current.model, 'claude-sonnet-5-6');
+  await b.switchTo('הייקו');
+  assert.equal(b.current.model, 'claude-haiku-5-5');
 });
 
 test('normal requests are not model commands', () => {

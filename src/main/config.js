@@ -5,11 +5,6 @@ import os from 'node:os';
 import dotenv from 'dotenv';
 
 export const DEFAULTS = {
-  // Voice pipeline: speech-to-text -> Claude -> text-to-speech.
-  // "pipeline" is the only mode implemented today; "realtime" is reserved for a
-  // future speech-to-speech provider that hands the thinking to Claude.
-  voiceMode: 'pipeline',
-
   // FREE by default. Paid providers are one setting away (see README "Switching to paid").
   stt: {
     // 'auto'  = Groq if GROQ_API_KEY is set (free tier, fast), otherwise local Whisper.
@@ -17,11 +12,15 @@ export const DEFAULTS = {
     // 'groq'  = Whisper large-v3 on Groq's free tier (needs a free GROQ_API_KEY).
     // 'openai' | 'elevenlabs' = paid.
     provider: 'auto',
+    // Local: `localModel` hears which language you speak and transcribes English.
+    // Hebrew goes to `localModelHebrew`, trained by ivrit.ai on Hebrew speech. '' = one model for both.
     localModel: 'onnx-community/whisper-large-v3-turbo', // smaller/faster: 'onnx-community/whisper-small'
+    localModelHebrew: 'ivrit-ai/whisper-large-v3-turbo-onnx',
+    languages: ['he', 'en'], // the languages you speak; local speech recognition picks between these
     groqModel: 'whisper-large-v3',
     openaiModel: 'gpt-4o-transcribe',
     elevenlabsModel: 'scribe_v1',
-    // Biases recognition towards the languages the user speaks.
+    // Cloud providers only: biases recognition towards the languages the user speaks.
     hint: 'The speaker talks in Hebrew or English, sometimes mixing both.',
   },
 
@@ -46,11 +45,24 @@ export const DEFAULTS = {
   // can also be picked by its name, e.g. "/model mistral".
   brain: 'claude',
   models: [
-    { id: 'claude', label: 'Claude', type: 'claude', aliases: ['claude', 'קלוד', 'cloud'] },
+    // "claude" on its own means the first Claude model. All of them share one conversation.
+    { id: 'claude', label: 'Claude Opus 5.6', type: 'claude', model: 'claude-opus-5-6', aliases: ['opus', 'אופוס'] },
+    { id: 'sonnet', label: 'Claude Sonnet 5.6', type: 'claude', model: 'claude-sonnet-5-6', aliases: ['sonnet', 'סונט', 'סונטה', 'סונאט'] },
+    { id: 'haiku', label: 'Claude Haiku 5.5', type: 'claude', model: 'claude-haiku-5-5', aliases: ['haiku', 'הייקו', 'האיקו', 'היקו'] },
     { id: 'qwen', label: 'Qwen 3', type: 'ollama', model: 'qwen3:8b', aliases: ['qwen', 'קוון', 'קווין', 'queen'] },
     { id: 'gemma', label: 'Gemma 3', type: 'ollama', model: 'gemma3:12b', aliases: ['gemma', 'גמה', "ג'מה", 'ג׳מה'] },
     { id: 'llama', label: 'Llama 3.2', type: 'ollama', model: 'llama3.2', aliases: ['llama', 'לאמה', 'יאמה'] },
+    { id: 'gemini-live', label: 'Gemini 4 Live', type: 'live', model: 'gemini-4-live', aliases: ['gemini', "ג'מיני", "ג'ימיני", 'גמיני', 'גימיני', 'ג׳מיני'] },
   ],
+  // Settings for "live" models, which hear, think and talk by themselves over one
+  // connection, instead of speech-to-text -> model -> text-to-speech.
+  // Needs a free GEMINI_API_KEY. On the free tier Google may use your data to improve its products.
+  live: {
+    voice: 'Charon', // any Gemini voice name, e.g. 'Kore', 'Puck', 'Aoede'
+    thinkingLevel: '', // '' = fastest; 'low' | 'medium' | 'high' = smarter, slower
+    googleSearch: true, // let Gemini look things up on Google
+    idleMs: 30000, // end the conversation (and close the microphone) after this much quiet
+  },
   // Free local models. Install from https://ollama.com, then e.g. "ollama pull qwen3:8b".
   ollama: { baseUrl: 'http://localhost:11434' },
 
@@ -58,8 +70,26 @@ export const DEFAULTS = {
   project: null, // the open project's id (remembered)
   projects: { root: '' },
 
+  // Long-term memory. auto: save important things from every conversation without being told to.
+  memory: {
+    auto: true,
+    model: 'claude-haiku-5-5', // reviews talks with Claude and Gemini; talks with a local model stay with that model
+    idleMs: 10000, // wait for this much quiet first
+  },
+
+  // Controlling the computer. A separate fast Claude session does it, whichever model you talk to.
+  control: {
+    model: 'claude-sonnet-5-6', // 'claude-opus-5-6' for hard jobs in complicated programs
+    effort: 'low', // higher thinks longer before every move
+    // 'task' = asks once before each job, and again before a risky step (sending, buying, deleting).
+    // 'risky' = starts at once and asks only before a risky step.
+    approval: 'task',
+    cursorSpeed: 'balanced', // the orange cursor: 'fast' | 'balanced' | 'calm'
+    shotWidth: 1366, // screenshot width; larger is sharper and slower
+  },
+
   claude: {
-    model: 'claude-opus-5-5',
+    model: 'claude-opus-5-6', // does the jobs that local models hand over; `models` sets the ones you talk to
     effort: 'medium', // 'low' answers faster, 'high' thinks harder
     // false = always use your Claude subscription (the login from Claude Code), even if
     // ANTHROPIC_API_KEY is set. true = allow a paid API key.
@@ -72,7 +102,7 @@ export const DEFAULTS = {
     // Tools that never need approval.
     autoAllowTools: [
       'Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'TodoWrite',
-      'mcp__cortex__screenshot', 'mcp__cortex__screen_info',
+      'mcp__cortex__screenshot',
       'mcp__cortex__memory_save', 'mcp__cortex__memory_search', 'mcp__cortex__memory_forget',
       'mcp__cortex__project_create', 'mcp__cortex__project_open', 'mcp__cortex__project_list',
     ],
@@ -147,6 +177,7 @@ export function loadConfig({ userDataDir, appDir, documentsDir }) {
     groq: process.env.GROQ_API_KEY || '',
     openai: process.env.OPENAI_API_KEY || '',
     elevenlabs: process.env.ELEVENLABS_API_KEY || '',
+    gemini: process.env.GEMINI_API_KEY || '',
   };
 
   if (cfg.stt.provider === 'auto') cfg.stt.provider = cfg.keys.groq ? 'groq' : 'local';

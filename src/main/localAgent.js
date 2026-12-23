@@ -2,7 +2,7 @@
 // It gets Cortex's screen tools, and a `claude_code` tool to hand bigger jobs
 // to Claude Code (which uses your Claude subscription).
 import { z } from 'zod';
-import { VOICE_PROMPT } from './agent.js';
+import { VOICE_PROMPT, ASKS_ITSELF } from './agent.js';
 
 const MAX_STEPS = 10;
 
@@ -99,17 +99,41 @@ export class LocalAgent {
 
     const fullName = `mcp__cortex__${name}`;
     const c = this.cfg.claude;
-    if (!(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || this.sessionAllow.has(fullName))) {
+    if (!(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || ASKS_ITSELF.has(fullName) || this.sessionAllow.has(fullName))) {
       const answer = await this.askApproval({ toolName: fullName, input: args }, signal);
       if (answer === 'always') this.sessionAllow.add(fullName);
       if (answer !== 'allow' && answer !== 'always') return { text: 'The user declined this action.' };
     }
     const parsed = z.object(tool.inputSchema).safeParse(args || {});
     if (!parsed.success) return { text: `Invalid arguments: ${parsed.error.message}` };
-    const result = await tool.handler(parsed.data, {});
+    const result = await tool.handler(parsed.data, { signal });
     const text = result.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
     const images = result.content.filter((b) => b.type === 'image').map((b) => b.data);
     return { text: text || 'Done.', images };
+  }
+
+  // Same as CortexAgent.askJson, with this local model.
+  async askJson({ system, prompt, schema, signal }) {
+    const caps = await this.#capabilities();
+    const res = await fetch(`${this.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: this.model,
+        messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }],
+        stream: false,
+        format: schema,
+        options: { temperature: 0 },
+        ...(caps.has('thinking') ? { think: false } : {}),
+      }),
+      signal,
+    });
+    if (!res.ok) throw new Error(`Ollama error ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    try {
+      return JSON.parse((await res.json()).message.content);
+    } catch {
+      return null;
+    }
   }
 
   // Same interface as CortexAgent.send.
