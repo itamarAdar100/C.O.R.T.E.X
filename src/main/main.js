@@ -1,6 +1,7 @@
 // Cortex main process: the floating orb window, hotkeys, tray, and the bridge
 // between the renderer (mic, animation, panel) and Claude + voice services.
 import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, Tray, nativeImage, screen, session, shell } from 'electron';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, saveUiState, saveTopLevel } from './config.js';
@@ -304,6 +305,10 @@ function registerIpc() {
   ipcMain.handle('stt:transcribe', async (_e, { data, mime }) => transcribe(cfg, Buffer.from(data), mime));
 
   ipcMain.on('app:quit', () => app.quit());
+  // One line per sentence heard: which language won and by how much. Kept on this PC only.
+  ipcMain.on('stt:log', (_e, entry) => {
+    fs.appendFile(path.join(app.getPath('userData'), 'speech-log.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n', () => {});
+  });
 
   ipcMain.on('agent:send', async (_e, text) => {
     if (parseQuit(text)) return app.quit();

@@ -37,12 +37,12 @@ async function run(scores, { hebrewReady = true, fits } = {}) {
   const general = fakeAsr('general', scores, fits);
   const hebrew = fakeAsr('hebrew');
   const loads = [];
-  const out = await transcribeLocal({
+  const { info, ...out } = await transcribeLocal({
     load: async (m) => { loads.push(m); if (m === stt.localModel) return general; throw new Error('offline'); },
     ready: (m) => (m === stt.localModelHebrew && hebrewReady ? hebrew : null),
     audio: new Float32Array(16000), stt, Tensor: FakeTensor,
   });
-  return { out, general, hebrew, loads };
+  return { out, info, general, hebrew, loads };
 }
 
 test('Hebrew goes to the Hebrew model, told that it is Hebrew', async () => {
@@ -87,4 +87,11 @@ test('a short Hebrew word that fits both ways about equally stays Hebrew', async
 test('clear English and clear Hebrew are not checked twice', async () => {
   assert.equal((await run({ he: 4, en: 20 })).general.calls.length, 1);
   assert.equal((await run({ he: 5, en: 1 })).general.calls.length, 0);
+});
+
+test('the log says why a language was picked', async () => {
+  const { info } = await run({ he: 5, en: 9 }, { fits: { en: 6, he: 1 } });
+  assert.equal(info.lead, 4);
+  assert.equal(info.other, 'he');
+  assert.ok(info.fitEn > info.fitOther);
 });

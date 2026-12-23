@@ -43,10 +43,10 @@ self.onmessage = async (e) => {
       if (stt.localModelHebrew && stt.languages.includes('he')) await load(stt.localModelHebrew);
       return;
     }
-    const { text, language } = await transcribeLocal({
+    const { text, language, info } = await transcribeLocal({
       load, ready: (m) => loaded.get(m) || null, audio, stt, Tensor,
     });
-    postMessage({ id, type: 'result', text, language });
+    postMessage({ id, type: 'result', text, language, info });
   } catch (err) {
     postMessage({ id, type: 'error', message: String(err?.message || err) });
   }
