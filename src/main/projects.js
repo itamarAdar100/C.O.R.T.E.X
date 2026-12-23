@@ -135,6 +135,32 @@ export class ProjectManager {
     return { ...meta, dir };
   }
 
+  get(id) {
+    return this.list().find((p) => p.id === id) || null;
+  }
+
+  // Changes the name or description. The folder keeps its name.
+  update(id, { name, description }) {
+    const p = this.get(id);
+    if (!p) return null;
+    const { dir, ...meta } = p;
+    if (name?.trim()) meta.name = name.trim();
+    if (description !== undefined) meta.description = description.trim();
+    fs.writeFileSync(path.join(dir, '.cortex', 'project.json'), JSON.stringify(meta, null, 2));
+    if (this.active?.id === id) this.active = { ...meta, dir };
+    return { ...meta, dir };
+  }
+
+  // CLAUDE.md: the project's own instructions.
+  readInstructions(p) {
+    const f = path.join(p.dir, 'CLAUDE.md');
+    return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
+  }
+
+  writeInstructions(p, text) {
+    fs.writeFileSync(path.join(p.dir, 'CLAUDE.md'), text);
+  }
+
   setActive(project) {
     this.active = project;
     this.saveActive(project ? project.id : null);

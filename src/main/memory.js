@@ -71,6 +71,19 @@ export class MemoryStore {
     return this.add(fact, scope, project) || i !== -1;
   }
 
+  // Removes exactly this line (as returned by read).
+  remove(line, scope) {
+    const f = this.file(scope);
+    if (!f || !fs.existsSync(f)) return false;
+    const lines = fs.readFileSync(f, 'utf8').split(/\r?\n/);
+    const i = lines.indexOf(`- ${line}`);
+    if (i === -1) return false;
+    lines.splice(i, 1);
+    fs.writeFileSync(f, lines.join('\n'));
+    this.forgets++;
+    return true;
+  }
+
   forget(text) {
     let removed = 0;
     const needle = text.toLowerCase();

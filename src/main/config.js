@@ -54,6 +54,11 @@ export const DEFAULTS = {
     { id: 'llama', label: 'Llama 3.2', type: 'ollama', model: 'llama3.2', aliases: ['llama', 'לאמה', 'יאמה'] },
     { id: 'gemini-live', label: 'Gemini 4 Live', type: 'live', model: 'gemini-4-live', aliases: ['gemini', "ג'מיני", "ג'ימיני", 'גמיני', 'גימיני', 'ג׳מיני'] },
   ],
+  // Unchecked in Settings: ids of models that are left out of the picker and of "switch to …".
+  // Models that you install in Ollama later show up by themselves.
+  hiddenModels: [],
+  // Your own instructions (Settings > Instructions). all: for every model; models: { model id: more, only for it }.
+  instructions: { all: '', models: {} },
   // Settings for "live" models, which hear, think and talk by themselves over one
   // connection, instead of speech-to-text -> model -> text-to-speech.
   // Needs a free GEMINI_API_KEY. On the free tier Google may use your data to improve its products.
@@ -180,30 +185,52 @@ export function loadConfig({ userDataDir, appDir, documentsDir }) {
     gemini: process.env.GEMINI_API_KEY || '',
   };
 
-  if (cfg.stt.provider === 'auto') cfg.stt.provider = cfg.keys.groq ? 'groq' : 'local';
+  cfg.sttChoice = cfg.stt.provider;
+  cfg.envPath = path.join(userDataDir, '.env');
+  resolveStt(cfg);
   cfg.configPath = configPath;
   return cfg;
 }
 
-export function saveUiState(cfg, patch) {
-  // Persist only small UI state (position, toggles) back to config.json.
-  let fileCfg = {};
-  try {
-    if (fs.existsSync(cfg.configPath)) fileCfg = JSON.parse(fs.readFileSync(cfg.configPath, 'utf8'));
-  } catch { /* keep empty */ }
-  fileCfg.ui = { ...(fileCfg.ui || {}), ...patch };
-  fs.mkdirSync(path.dirname(cfg.configPath), { recursive: true });
-  fs.writeFileSync(cfg.configPath, JSON.stringify(fileCfg, null, 2));
-  Object.assign(cfg.ui, patch);
+export function resolveStt(cfg) {
+  cfg.stt.provider = cfg.sttChoice === 'auto' ? (cfg.keys.groq ? 'groq' : 'local') : cfg.sttChoice;
 }
 
-export function saveTopLevel(cfg, patch) {
+// Changes config.json, which holds only what differs from the defaults.
+function updateFile(cfg, change) {
   let fileCfg = {};
-  try {
-    if (fs.existsSync(cfg.configPath)) fileCfg = JSON.parse(fs.readFileSync(cfg.configPath, 'utf8'));
-  } catch { /* keep empty */ }
-  Object.assign(fileCfg, patch);
+  if (fs.existsSync(cfg.configPath)) {
+    try {
+      fileCfg = JSON.parse(fs.readFileSync(cfg.configPath, 'utf8'));
+    } catch {
+      fs.copyFileSync(cfg.configPath, `${cfg.configPath}.broken`); // a typo in a hand-edited file: don't lose the rest of it
+    }
+  }
+  change(fileCfg);
   fs.mkdirSync(path.dirname(cfg.configPath), { recursive: true });
   fs.writeFileSync(cfg.configPath, JSON.stringify(fileCfg, null, 2));
+}
+
+export function saveSection(cfg, section, patch) {
+  updateFile(cfg, (f) => { f[section] = { ...(f[section] || {}), ...patch }; });
+  Object.assign(cfg[section], patch);
+}
+
+export const saveUiState = (cfg, patch) => saveSection(cfg, 'ui', patch);
+
+export function saveTopLevel(cfg, patch) {
+  updateFile(cfg, (f) => Object.assign(f, patch));
   Object.assign(cfg, patch);
+}
+
+// Keys live in .env in the user data folder, never in config.json. value '' removes the key.
+export function saveKey(cfg, name, value) {
+  const line = `${name.toUpperCase()}_API_KEY=${value}`;
+  const old = fs.existsSync(cfg.envPath) ? fs.readFileSync(cfg.envPath, 'utf8').split(/\r?\n/) : [];
+  const kept = old.filter((l) => !new RegExp(`^\\s*(?:export\\s+)?${name}_API_KEY\\s*=`, 'i').test(l));
+  while (kept.length && !kept.at(-1).trim()) kept.pop();
+  fs.mkdirSync(path.dirname(cfg.envPath), { recursive: true });
+  fs.writeFileSync(cfg.envPath, [...kept, line, ''].join('\n'), { mode: 0o600 });
+  cfg.keys[name] = value;
+  resolveStt(cfg);
 }

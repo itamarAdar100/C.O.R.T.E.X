@@ -592,6 +592,7 @@ api.onPanelState(({ open, below }) => {
 // ---------- Panel controls ----------
 
 $('btn-close').addEventListener('click', () => api.setPanel(false));
+$('btn-settings').addEventListener('click', () => api.openSettings());
 $('btn-quit').addEventListener('click', () => api.quit());
 $('btn-new').addEventListener('click', () => {
   stopAudio();
@@ -677,6 +678,15 @@ projectSel.addEventListener('focus', async () => showProjects(await api.listProj
 projectSel.addEventListener('change', async () => showProjects(await api.setProject(projectSel.value || null)));
 $('btn-folder').addEventListener('click', () => api.openProjectFolder());
 api.onProjectChanged(showProjects);
+
+// Something was changed in the settings window.
+api.onConfigChanged(async () => {
+  cfg = await api.getConfig();
+  speak = cfg.ui.speakReplies;
+  ui.speakBtn.classList.toggle('off', !speak);
+  if (!speak) stopAudio();
+  if (!cfg.ui.hideWhenIdle) { clearTimeout(tuckTimer); untuck(); } else if (state === 'idle') tuckSoon();
+});
 
 // ---------- Start ----------
 

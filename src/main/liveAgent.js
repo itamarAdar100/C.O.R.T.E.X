@@ -134,8 +134,8 @@ export class LiveAgent {
   start() {
     if (this.ws) return;
     if (!this.cfg.keys.gemini) {
-      this.#fail('Gemini needs a free API key. Create one at https://aistudio.google.com/apikey, add it as ' +
-        'GEMINI_API_KEY=... to %APPDATA%\\cortex\\.env, then restart Cortex.');
+      this.#fail('Gemini needs a free API key. Open Settings (the gear in the panel) > Models: ' +
+        'there is a link to create one and a box to paste it in. (It is stored as GEMINI_API_KEY on this PC.)');
       return;
     }
     this.retries = 0;

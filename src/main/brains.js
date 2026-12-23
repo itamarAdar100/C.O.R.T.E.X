@@ -67,12 +67,34 @@ export class Brains {
     this.computerTools = tools;
     this.askApproval = askApproval;
     this.getContext = getContext;
-    this.claude = new CortexAgent(cfg, { cortexServer, askApproval, getContext });
+    this.claude = new CortexAgent(cfg, { cortexServer, askApproval, getContext: getContext && (() => getContext(this.active.id)) });
     // Separate Claude session for jobs handed over by open-source models.
     this.claudeWorker = new CortexAgent(cfg, { cortexServer, askApproval, getContext });
     this.locals = new Map();
-    this.models = [...cfg.models];
-    this.active = this.models.find((m) => m.id === cfg.brain) || this.models[0];
+    this.all = [...cfg.models];
+    this.installed = []; // models in Ollama; empty also when Ollama isn't running
+    this.active = this.all.find((m) => m.id === cfg.brain)
+      // Found in Ollama last time ("qwen3:30b"); refresh() hasn't looked there yet.
+      || (/:/.test(cfg.brain || '') ? this.#fromOllama(cfg.brain) : this.all[0]);
+    if (!this.all.includes(this.active)) this.all.push(this.active);
+  }
+
+  #fromOllama(name) {
+    const base = name.split(':')[0];
+    const family = base.replace(/^.*\//, '').replace(/[\d.].*$/, '').toLowerCase(); // "gemma4" is also called "gemma"
+    const known = this.cfg.models.find((m) => m.type === 'ollama' && m.aliases?.includes(family));
+    return { id: name, label: name.replace(/:latest$/, ''), type: 'ollama', model: name, aliases: [base, ...(known?.aliases || [family])].filter(Boolean) };
+  }
+
+  isInstalled(m) {
+    return this.installed.some((name) => name === m.model || name.replace(/:latest$/, '') === m.model);
+  }
+
+  // The models you can switch to: checked in Settings, and really on this computer.
+  get models() {
+    const hidden = new Set(this.cfg.hiddenModels || []);
+    return this.all.filter((m) => m.id === this.active.id
+      || (!hidden.has(m.id) && (m.type !== 'ollama' || !this.installed.length || this.isInstalled(m))));
   }
 
   // Configured models plus whatever is installed in Ollama.
@@ -81,8 +103,10 @@ export class Brains {
     const known = new Set(this.cfg.models.filter((m) => m.model).map((m) => m.model));
     const extra = installed
       .filter((name) => !known.has(name) && !known.has(name.replace(/:latest$/, '')))
-      .map((name) => ({ id: name, label: name.replace(/:latest$/, ''), type: 'ollama', model: name, aliases: [name.split(':')[0]] }));
-    this.models = [...this.cfg.models, ...extra];
+      .map((name) => this.#fromOllama(name));
+    this.installed = installed;
+    this.all = [...this.cfg.models, ...extra];
+    if (!this.all.some((m) => m.id === this.active.id)) this.all.push(this.active);
     return { models: this.models, installed };
   }
 
@@ -102,18 +126,19 @@ export class Brains {
       this.claude.model = this.active.model;
       return this.claude;
     }
-    let agent = this.locals.get(this.active.id);
+    const { id } = this.active;
+    let agent = this.locals.get(id);
     if (!agent) {
       const shared = {
         model: this.active.model,
         askApproval: this.askApproval,
-        getContext: this.getContext,
+        getContext: this.getContext && (() => this.getContext(id)),
         delegate: (task, signal) => this.claudeWorker.runTask(task, signal),
       };
       agent = this.isLive
         ? new LiveAgent(this.cfg, { ...shared, tools: this.computerTools, emit: this.onLive, switchModel: this.switchModel })
         : new LocalAgent(this.cfg, { ...shared, computerTools: this.computerTools });
-      this.locals.set(this.active.id, agent);
+      this.locals.set(id, agent);
     }
     return agent;
   }

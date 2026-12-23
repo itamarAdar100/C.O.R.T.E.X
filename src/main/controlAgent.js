@@ -79,6 +79,13 @@ export class ControlAgent {
     this.abort?.abort();
   }
 
+  // The model or effort changed: the session waiting for the next task was started with the old ones.
+  restart() {
+    this.warm?.then((w) => w?.close());
+    this.warm = null;
+    this.prepare();
+  }
+
   dispose() {
     this.stop();
     this.warm?.then((w) => w?.close());

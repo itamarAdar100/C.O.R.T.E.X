@@ -1,0 +1,450 @@
+// The full-screen settings page. Changes are saved as you make them.
+const api = window.cortexSettings;
+const $ = (id) => document.getElementById(id);
+
+let S = null; // what is set now (state() in src/main/settings.js)
+let section = 'models';
+let insTarget = 'all';
+let projectId = null; // the project shown; 'new' = the form for a new one
+
+// ---------- Small helpers ----------
+
+// h('div.item', { onclick }, ...children)
+function h(tag, props, ...children) {
+  const [name, ...cls] = tag.split('.');
+  const el = document.createElement(name);
+  if (cls.length) el.className = cls.join(' ');
+  for (const [key, v] of Object.entries(props || {})) {
+    if (key === 'k') el.dataset.k = v; // keeps the focus when the page is drawn again
+    else if (key in el) el[key] = v;
+    else if (v) el.setAttribute(key, v);
+  }
+  el.append(...children.flat().filter(Boolean));
+  return el;
+}
+
+// d: only the drawings in this file.
+function icon(d) {
+  const t = document.createElement('template');
+  t.innerHTML = `<svg class="ico" viewBox="0 0 20 20" aria-hidden="true">${d}</svg>`;
+  return t.content.firstChild;
+}
+
+let toastTimer;
+function toast(text) {
+  $('saved').textContent = text;
+  $('saved').classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('saved').classList.remove('show'), 1500 + text.length * 40);
+}
+
+// Runs an action in the main process. Throws what went wrong.
+async function call(op, ...args) {
+  const r = await api.call(op, ...args);
+  S = r.state;
+  if (r.error) throw new Error(r.error);
+  return r.result;
+}
+
+// For switches and lists: do it, then draw the page as it now is.
+async function apply(op, ...args) {
+  try {
+    await call(op, ...args);
+    toast('Saved');
+  } catch (err) {
+    toast(err.message);
+  }
+  render();
+}
+
+// Text is saved shortly after you stop typing, and before leaving the page.
+const unsaved = new Map(); // element -> save
+function autosave(el, save) {
+  let timer;
+  const now = async () => {
+    clearTimeout(timer);
+    if (!unsaved.delete(el)) return;
+    try {
+      await save(el.value);
+      toast('Saved');
+    } catch (err) {
+      toast(`Not saved: ${err.message}`);
+    }
+  };
+  el.addEventListener('input', () => {
+    unsaved.set(el, now);
+    clearTimeout(timer);
+    timer = setTimeout(now, 500);
+  });
+  el.addEventListener('blur', now);
+  return el;
+}
+const flush = () => Promise.all([...unsaved.values()].map((save) => save()));
+
+// ---------- Building blocks ----------
+
+const head = (title, lead) => [h('h1', {}, title), h('p.lead', {}, lead)];
+
+function row(name, note, control, id) {
+  return h('div.item', {}, h(id ? 'label.text' : 'div.text', id ? { htmlFor: id } : {},
+    h('div.name', { dir: 'auto' }, name), note && h('div.note', {}, note)), control);
+}
+
+function toggle(id, name, note, checked, onchange) {
+  return row(name, note, h('input.switch', { type: 'checkbox', id, k: id, checked, role: 'switch', onchange: (e) => onchange(e.target.checked) }), id);
+}
+const setToggle = (key, name, note) => toggle(key, name, note, S.values[key], (on) => apply('set', key, on));
+
+function select(id, options, value, onchange) {
+  const all = options.some(([v]) => v === value) ? options : [...options, [value, `${value} (from config.json)`]];
+  return h('select.ctx-select.select', { id, k: id, onchange: (e) => onchange(all[e.target.selectedIndex][0]) },
+    all.map(([v, label]) => h('option', { selected: v === value }, label)));
+}
+function setSelect(key, name, note, options, onchange = (v) => apply('set', key, v)) {
+  return row(name, note, select(key, options, S.values[key], onchange), key);
+}
+
+function confirmBar(text, yes, onyes, oncancel) {
+  return h('div.confirm', { role: 'alert' }, h('p', {}, text),
+    h('button.btn.danger', { type: 'button', onclick: onyes }, yes), h('button.btn', { type: 'button', onclick: oncancel }, 'Cancel'));
+}
+
+// The box for an API key. The key goes to the main process and never comes back.
+function keyBox(tag, name, { title, note, link }) {
+  if (S.keys[name]) {
+    return h(tag, {}, h('div.line', {}, h('span.help', {}, `${title} is saved on this PC.`), h('span.spacer'),
+      h('button.btn.danger', { onclick: () => apply('key', name, '') }, 'Remove key')));
+  }
+  const message = h('p.msg-line', { role: 'status' });
+  const say = (text, bad) => {
+    message.textContent = text;
+    message.classList.toggle('bad', bad);
+  };
+  const input = h('input', { type: 'password', id: `key-${name}`, placeholder: 'Paste the key here', autocomplete: 'off', spellcheck: false });
+  const button = h('button.btn.main', { type: 'submit' }, 'Save key');
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!input.value.trim()) return say('Paste a key first.', true);
+    button.disabled = true;
+    say('Checking the key…', false);
+    try {
+      const text = await call('key', name, input.value);
+      render();
+      toast(text);
+    } catch (err) {
+      say(err.message, true);
+      button.disabled = false;
+    }
+    return undefined;
+  };
+  return h(`form.${tag.replace('div.', '')}`, { onsubmit: submit },
+    h('label.field-label', { htmlFor: input.id }, title),
+    h('div.line', {}, input, button), message,
+    h('p.help', {}, h('button.btn.link', { type: 'button', onclick: () => call('link', name) }, link), ` ${note}`));
+}
+
+// ---------- Pages ----------
+
+function modelRow(m) {
+  const active = m.id === S.active;
+  const id = `m-${m.id}`;
+  const needsKey = m.type === 'live' && !S.keys.gemini;
+  return h('div.item', {},
+    h('input.check', { type: 'checkbox', id, k: id, checked: m.on, disabled: active, onchange: (e) => apply('model', m.id, e.target.checked) }),
+    h('label.text', { htmlFor: id }, h('div.name', {}, m.label), m.model !== m.label && h('div.note', {}, m.model)),
+    needsKey && h('span.tag.warn', {}, 'Needs a key'),
+    active && h('span.tag', {}, 'In use'),
+    !active && !needsKey && h('button.btn', { k: `use-${m.id}`, 'aria-label': `Use ${m.label}`, onclick: () => apply('use', m.id) }, 'Use'));
+}
+
+const PAGES = {
+  models: {
+    label: 'Models',
+    icon: '<rect x="5.5" y="5.5" width="9" height="9" rx="1.8"/><path d="M8 3v2.5M12 3v2.5M8 14.5V17M12 14.5V17M3 8h2.5M3 12h2.5M14.5 8H17M14.5 12H17"/>',
+    draw() {
+      const local = S.models.filter((m) => m.type === 'ollama');
+      return [
+        head('Models', 'Check the models you want to switch between. They appear in the panel’s model list and when you say “switch to …”.'),
+        h('h2', {}, 'Claude and Gemini'),
+        h('div.list', {}, S.models.filter((m) => m.type !== 'ollama').flatMap((m) => [
+          modelRow(m),
+          m.type === 'live' && keyBox('div.sub', 'gemini', {
+            title: 'Gemini API key',
+            link: 'Get a free key from Google.',
+            note: 'It opens in your browser. On the free tier, Google may use your conversations to improve its products.',
+          }),
+        ])),
+        h('h2', {}, 'On this computer'),
+        h('div.list', {}, local.length ? local.map(modelRow) : h('div.empty', {}, 'No local models found.')),
+        h('p.help', {}, S.ollama ? 'These run in Ollama, free and private. ' : 'Ollama is not running, so this list may be incomplete. ',
+          h('button.btn.link', { onclick: () => call('link', 'ollama') }, 'Find more models'), ' or ',
+          h('button.btn.link', { k: 'refresh', onclick: async () => { await call('load'); render(); toast('List refreshed'); } }, 'refresh the list'), '.'),
+        h('h2', {}, 'Thinking'),
+        h('div.list', {}, setSelect('claude.effort', 'How hard Claude thinks', 'Less thinking answers sooner.',
+          [['low', 'Low: fastest'], ['medium', 'Medium'], ['high', 'High: thinks longest']])),
+      ];
+    },
+  },
+
+  instructions: {
+    label: 'Instructions',
+    icon: '<path d="M4 5h12M4 9h12M4 13h7"/>',
+    draw() {
+      const models = S.models.filter((m) => m.on);
+      if (!models.some((m) => m.id === insTarget)) insTarget = 'all';
+      const target = insTarget;
+      const written = (id) => (id === 'all' ? S.instructions.all : S.instructions.models[id]) || '';
+      const option = (id, label) => [id, written(id).trim() ? `${label} ✓` : label];
+      const count = h('p.help');
+      const text = autosave(h('textarea.big', {
+        id: 'ins', k: 'ins', rows: 14, dir: 'auto', maxLength: S.maxInstructions, value: written(target),
+        placeholder: target === 'all'
+          ? 'For example: Call me by my first name. Keep answers to one sentence. Always use metric units.'
+          : 'Anything only this model should know.',
+      }), (v) => call('instructions', target, v));
+      const showCount = () => { count.textContent = `${text.value.length} of ${S.maxInstructions} characters`; };
+      text.addEventListener('input', showCount);
+      showCount();
+      return [
+        head('Instructions', 'Tell your models how to behave and what to know. They follow this in every conversation, starting with your next message.'),
+        h('div.list', {}, row('Write for', 'What you write for one model is added to the instructions for all models.',
+          select('ins-target', [option('all', 'All models'), ...models.map((m) => option(m.id, m.label))], target,
+            async (v) => { await flush(); insTarget = v; render(); }), 'ins-target')),
+        h('label.field-label', { htmlFor: 'ins' }, target === 'all' ? 'Instructions for all models' : `Instructions for ${models.find((m) => m.id === target).label}`),
+        text,
+        h('div.line.end', {}, h('p.help', {}, 'Write in Hebrew or English.'), count),
+      ];
+    },
+  },
+
+  projects: {
+    label: 'Projects',
+    wide: true,
+    icon: '<path d="M3 6.2c0-.7.5-1.2 1.2-1.2h3.3l1.7 1.8h6.6c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H4.2c-.7 0-1.2-.5-1.2-1.2z"/>',
+    draw() {
+      if (projectId !== 'new' && !S.projects.some((p) => p.id === projectId)) projectId = S.project || S.projects[0]?.id || 'new';
+      const go = async (id) => { await flush(); projectId = id; render(); };
+      return [
+        head('Projects', 'Each project is a folder with its own instructions, memory and notes. Cortex works inside the one that is open.'),
+        h('div.split', {},
+          h('div.picks', {},
+            h('button.btn', { k: 'new', onclick: () => go('new') }, 'New project'),
+            S.projects.map((p) => h('button.pick', { k: `p-${p.id}`, 'aria-current': p.id === projectId, onclick: () => go(p.id) },
+              h('span', { dir: 'auto' }, p.name), p.id === S.project && h('span.tag', {}, 'Open')))),
+          projectId === 'new' ? newProject() : projectDetail(S.projects.find((p) => p.id === projectId))),
+      ];
+    },
+  },
+
+  memory: {
+    label: 'Memory',
+    icon: '<path d="M5.5 3.5h9v13L10 13.2l-4.5 3.3z"/>',
+    draw() {
+      const facts = (scope, lines) => h('div.list', {}, lines.length
+        ? lines.toReversed().map((line) => {
+          const [, date, fact] = /^(?:\[([^\]]+)\]\s*)?(.*)$/.exec(line);
+          return row(fact, date, h('button.icon-btn.remove', { title: 'Forget this', 'aria-label': `Forget: ${fact}`, onclick: () => apply('removeMemory', scope, line) },
+            icon('<path d="m6 6 8 8m0-8-8 8"/>')));
+        })
+        : h('div.empty', {}, 'Nothing yet.'));
+      const input = h('input', { type: 'text', id: 'fact', k: 'fact', dir: 'auto', maxLength: 400, placeholder: 'Something Cortex should always remember', 'aria-label': 'New memory' });
+      const project = S.projects.find((p) => p.id === S.project);
+      return [
+        head('Memory', 'What Cortex remembers about you in every conversation, whichever model you use.'),
+        h('div.list', {}, setToggle('memory.auto', 'Remember by itself', 'After you talk, Cortex saves what matters for later. It is told to skip passwords and codes.')),
+        h('h2', {}, 'About you'),
+        h('form.line.add', { onsubmit: (e) => { e.preventDefault(); if (input.value.trim()) apply('addMemory', input.value); } },
+          input, h('button.btn.main', { type: 'submit' }, 'Add')),
+        facts('global', S.memory.global),
+        ...(project ? [h('h2', { dir: 'auto' }, `About the project “${project.name}”`), facts('project', S.memory.project)] : []),
+      ];
+    },
+  },
+
+  voice: {
+    label: 'Voice',
+    icon: '<rect x="7.6" y="3" width="4.8" height="8.6" rx="2.4"/><path d="M4.8 9.6a5.2 5.2 0 0 0 10.4 0M10 14.8V17"/>',
+    draw() {
+      const voice = (key, name, lang, list) => {
+        const r = setSelect(key, name, '', list);
+        r.append(h('button.btn', { k: `play-${lang}`, 'aria-label': `Play the ${name}`, onclick: async (e) => {
+          const b = e.target;
+          b.disabled = true;
+          try {
+            const a = await call('sample', lang);
+            await new Audio(`data:${a.mime};base64,${a.data}`).play();
+          } catch (err) {
+            toast(err.message);
+          }
+          b.disabled = false;
+        } }, 'Play'));
+        return r;
+      };
+      const edge = S.values['tts.provider'] === 'edge';
+      return [
+        head('Voice', 'How Cortex hears you and how it sounds.'),
+        h('h2', {}, 'Speaking'),
+        h('div.list', {},
+          setToggle('ui.speakReplies', 'Read replies aloud', 'Same as the speaker button in the panel.'),
+          setSelect('tts.provider', 'Voices', edge ? 'Natural voices need the internet.' : 'These work offline and sound more robotic.', [['edge', 'Natural (Microsoft Edge)'], ['windows', 'Built into Windows']]),
+          edge && voice('tts.edgeVoiceHebrew', 'Hebrew voice', 'he', [['he-IL-AvriNeural', 'Avri (male)'], ['he-IL-HilaNeural', 'Hila (female)']]),
+          edge && voice('tts.edgeVoiceEnglish', 'English voice', 'en', [
+            ['en-US-BrianNeural', 'Brian (male, US)'], ['en-US-GuyNeural', 'Guy (male, US)'], ['en-US-ChristopherNeural', 'Christopher (male, US)'],
+            ['en-US-AvaNeural', 'Ava (female, US)'], ['en-US-EmmaNeural', 'Emma (female, US)'], ['en-US-JennyNeural', 'Jenny (female, US)'],
+            ['en-GB-OliverNeural', 'Oliver (male, UK)'], ['en-GB-HollieNeural', 'Hollie (female, UK)'],
+          ])),
+        h('h2', {}, 'Listening'),
+        h('div.list', {},
+          setSelect('stt.provider', 'Speech recognition', 'On this PC is private. Groq can be faster without a strong graphics card.',
+            [['auto', 'Automatic: Groq if it has a key'], ['local', 'On this PC'], ['groq', 'Groq (online)']]),
+          keyBox('div.sub.flush', 'groq', { title: 'Groq API key (optional)', link: 'Get a free key from Groq.', note: 'With a key, your recordings are sent to Groq to be written down.' }),
+          setSelect('listening.silenceMs', 'Stop listening after', 'How long you can pause before Cortex answers.',
+            [[700, '0.7 seconds of quiet'], [1100, '1.1 seconds of quiet'], [1800, '1.8 seconds of quiet'], [2500, '2.5 seconds of quiet']])),
+        h('h2', {}, 'Gemini conversations'),
+        h('div.list', {},
+          setSelect('live.voice', 'Gemini’s voice', 'Used from the next conversation.', ['Charon', 'Puck', 'Fenrir', 'Orus', 'Kore', 'Aoede', 'Leda', 'Zephyr'].map((v) => [v, v])),
+          setSelect('live.thinkingLevel', 'How hard Gemini thinks', '', [['', 'Fastest'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']]),
+          setToggle('live.googleSearch', 'Look things up on Google', '')),
+      ];
+    },
+  },
+
+  control: {
+    label: 'Computer control',
+    icon: '<path d="m5 3.5 10.5 6-4.6 1.3-2.4 4.4z"/>',
+    draw() {
+      const approval = setSelect('claude.approvalMode', 'Before changing files or running commands', '', [['ask', 'Ask me first'], ['auto', 'Never ask']], (v) => {
+        if (v !== 'auto') return apply('set', 'claude.approvalMode', v);
+        return approval.after(confirmBar('Cortex will edit files, run commands, use the screen, send and delete things without asking you first.', 'Never ask',
+          () => apply('set', 'claude.approvalMode', 'auto'), render));
+      });
+      const asks = S.values['claude.approvalMode'] !== 'auto';
+      return [
+        head('Computer control', 'What Cortex may do on this PC, and how it moves the mouse. Press Esc twice to stop it at any time.'),
+        h('h2', {}, 'Asking you first'),
+        h('div.list', {}, approval,
+          asks && setSelect('control.approval', 'Before using the mouse and keyboard', 'It is told to always ask before sending, buying or deleting.', [['task', 'Ask before each job'], ['risky', 'Ask only before risky steps']])),
+        h('h2', {}, 'Mouse and keyboard'),
+        h('div.list', {},
+          setSelect('control.model', 'Model that uses the screen', 'It does this whichever model you talk to.',
+            [['claude-haiku-5-5', 'Claude Haiku 5.5'], ['claude-sonnet-5-6', 'Claude Sonnet 5.6'], ['claude-opus-5-6', 'Claude Opus 5.6: for hard jobs']]),
+          setSelect('control.cursorSpeed', 'Speed of the orange cursor', '', [['fast', 'Fast'], ['balanced', 'Balanced'], ['calm', 'Calm: easy to follow']])),
+      ];
+    },
+  },
+
+  general: {
+    label: 'General',
+    icon: '<path d="M3.5 6h7M14.5 6h2M3.5 14h2M9.5 14h7"/><circle cx="12.5" cy="6" r="2"/><circle cx="7.5" cy="14" r="2"/>',
+    draw() {
+      const keys = [['hold', 'Hold to talk'], ['talk', 'Talk without holding'], ['togglePanel', 'Show or hide the text panel'], ['toggleVisible', 'Show or hide the orb']];
+      return [
+        head('General', 'How Cortex starts and where it sits.'),
+        h('div.list', {},
+          toggle('login', 'Start with Windows', 'Cortex is ready when you sign in.', S.startsWithWindows, (on) => apply('startWithWindows', on)),
+          setToggle('ui.hideWhenIdle', 'Hide the orb when idle', 'It slides out of the top of the screen and comes back when you talk.'),
+          setToggle('ui.showPanelOnStart', 'Open the text panel at start', ''),
+          setSelect('ui.startAt', 'Where the orb starts', '', [['top', 'Top centre of the screen'], ['remember', 'Where I last put it']])),
+        h('h2', {}, 'Shortcuts'),
+        h('div.list', {}, keys.filter(([key]) => S.hotkeys[key])
+          .map(([key, name]) => row(name, '', h('kbd', {}, S.hotkeys[key].replace('Control', 'Ctrl').replaceAll('+', ' + '))))),
+        h('h2', {}, 'Files'),
+        h('div.list', {}, row('Cortex’s data folder', 'Settings, keys and memory. Do not share this folder.', h('button.btn', { onclick: () => call('folder') }, 'Open folder'))),
+      ];
+    },
+  },
+};
+
+function newProject() {
+  const name = h('input', { type: 'text', id: 'np-name', dir: 'auto', maxLength: 80, required: true });
+  const about = h('textarea.big', { id: 'np-about', dir: 'auto', rows: 4, placeholder: 'What is it about, and what is the goal?' });
+  const message = h('p.msg-line.bad', { role: 'status' });
+  const submit = async (e) => {
+    e.preventDefault();
+    try {
+      projectId = await call('createProject', name.value, about.value);
+      render();
+      toast('Project created');
+    } catch (err) {
+      message.textContent = err.message;
+    }
+  };
+  return h('form.detail', { onsubmit: submit },
+    h('label.field-label', { htmlFor: name.id }, 'Name'), name,
+    h('label.field-label', { htmlFor: about.id }, 'Description'), about, message,
+    h('div.line', {}, h('button.btn.main', { type: 'submit' }, 'Create project')));
+}
+
+function projectDetail(p) {
+  const open = p.id === S.project;
+  const name = autosave(h('input', { type: 'text', id: 'p-name', dir: 'auto', maxLength: 80, value: p.name }), (v) => call('updateProject', p.id, { name: v }));
+  const about = autosave(h('textarea.big', { id: 'p-about', dir: 'auto', rows: 2, value: p.description || '' }), (v) => call('updateProject', p.id, { description: v }));
+  const ins = autosave(h('textarea.big', { id: 'p-ins', dir: 'auto', rows: 14, disabled: true }), (v) => call('writeProject', p.id, v));
+  call('readProject', p.id).then((text) => {
+    ins.value = text;
+    ins.disabled = false;
+  }, (err) => toast(err.message));
+
+  const askDelete = (e) => {
+    const button = e.target;
+    button.disabled = true;
+    const trash = () => { unsaved.clear(); projectId = null; return apply('trashProject', p.id); };
+    const bar = confirmBar(`Move “${p.name}” and all its files to the Recycle Bin?`, 'Move to Recycle Bin', trash, () => { bar.remove(); button.disabled = false; });
+    box.append(bar);
+    bar.scrollIntoView({ block: 'nearest' });
+  };
+  const box = h('div.detail', {},
+    h('label.field-label', { htmlFor: name.id }, 'Name'), name,
+    h('label.field-label', { htmlFor: about.id }, 'Description'), about,
+    h('label.field-label', { htmlFor: ins.id }, 'Project instructions (CLAUDE.md). Claude reads them when this project is open.'), ins,
+    h('div.line', {},
+      h(open ? 'button.btn' : 'button.btn.main', { k: 'p-open', onclick: async () => { await flush(); apply('openProject', open ? null : p.id); } }, open ? 'Close project' : 'Open project'),
+      h('button.btn', { onclick: () => call('folder', p.id) }, 'Show in Explorer'),
+      h('span.spacer'),
+      h('button.btn.danger', { onclick: askDelete }, 'Delete')));
+  return box;
+}
+
+// ---------- Drawing ----------
+
+function render() {
+  const page = $('page');
+  const focus = document.activeElement?.dataset?.k;
+  const top = page.scrollTop;
+  $('nav').replaceChildren(...Object.entries(PAGES).map(([id, p]) =>
+    h('button', { k: `nav-${id}`, 'aria-current': id === section && 'page', onclick: () => show(id) }, icon(p.icon), p.label)));
+  page.classList.toggle('wide', !!PAGES[section].wide);
+  page.replaceChildren(...PAGES[section].draw().flat());
+  page.scrollTop = top;
+  if (focus) document.querySelector(`[data-k="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
+}
+
+async function show(id) {
+  if (!Object.hasOwn(PAGES, id)) return;
+  await flush();
+  section = id;
+  render();
+  $('page').scrollTop = 0;
+}
+
+async function close() {
+  await flush();
+  api.call('close');
+}
+
+$('close').addEventListener('click', close);
+window.addEventListener('keydown', (e) => e.key === 'Escape' && close());
+window.addEventListener('pagehide', flush);
+api.onShow(show);
+
+// Something may have changed meanwhile, by voice or in the panel. Never redraw over text being written.
+const writing = () => unsaved.size || document.querySelector('.confirm')
+  || [...document.querySelectorAll('#page form :is(input, textarea)')].some((el) => el.value);
+window.addEventListener('focus', async () => {
+  if (!S || writing()) return;
+  await call('load');
+  if (!writing()) render();
+});
+
+if (Object.hasOwn(PAGES, location.hash.slice(1))) section = location.hash.slice(1);
+call('load').then(render);

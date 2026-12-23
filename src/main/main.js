@@ -14,6 +14,7 @@ import { WinInput } from './winInput.js';
 import { MemoryStore, memoryTools } from './memory.js';
 import { MemoryKeeper } from './memoryKeeper.js';
 import { ProjectManager, projectTools, parseProjectCommand, parseRemember } from './projects.js';
+import { SettingsWindow, instructionsBlock, parseSettingsCommand } from './settings.js';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { transcribe, synthesize } from './voice.js';
 import { SentenceChunker } from './speechText.js';
@@ -33,6 +34,7 @@ let cursor;
 let projects;
 let memory;
 let keeper;
+let settings;
 let panelOpen = false;
 let panelBelow = false; // the orb is in the top half of the screen, so the panel hangs under it
 let orbHome = null; // where the orb was before the panel opened
@@ -147,6 +149,15 @@ function loginItem() {
   return { path: process.execPath, args: [`"${APP_DIR}"`] };
 }
 
+const startsWithWindows = {
+  menuItem: null,
+  get: () => app.getLoginItemSettings(loginItem()).openAtLogin,
+  set(on) {
+    app.setLoginItemSettings({ ...loginItem(), openAtLogin: on });
+    if (this.menuItem) this.menuItem.checked = on;
+  },
+};
+
 function toggleVisible() {
   send('ui:toggleVisible');
 }
@@ -163,19 +174,22 @@ function createTray() {
     { label: `Show / hide Cortex (${cfg.hotkeys.toggleVisible})`, click: toggleVisible },
     { type: 'separator' },
     { label: 'New conversation', click: () => { interrupt(); newConversation(); send('agent:reset'); } },
+    { label: 'Settings…', click: () => settings.open() },
     { label: 'Open settings folder', click: () => shell.openPath(app.getPath('userData')) },
     { label: 'Open projects folder', click: () => shell.openPath(cfg.projects.root) },
     { label: 'Open memory file', click: () => shell.openPath(path.join(app.getPath('userData'), 'memory')) },
     {
+      id: 'login',
       label: 'Start with Windows',
       type: 'checkbox',
-      checked: app.getLoginItemSettings(loginItem()).openAtLogin,
-      click: (item) => app.setLoginItemSettings({ ...loginItem(), openAtLogin: item.checked }),
+      checked: startsWithWindows.get(),
+      click: (item) => startsWithWindows.set(item.checked),
     },
     { type: 'separator' },
     { label: 'Quit Cortex', click: () => app.quit() },
   ]);
   tray.setContextMenu(menu);
+  startsWithWindows.menuItem = menu.getMenuItemById('login');
   tray.on('click', toggleVisible);
 }
 
@@ -262,6 +276,18 @@ function saveBrain(id) {
   saveTopLevel(cfg, { brain: id });
 }
 
+function setBrain(id) {
+  interrupt();
+  const m = brains.models.find((x) => x.id === id);
+  if (m) {
+    brains.active = m;
+    saveBrain(m.id);
+  }
+  const info = brains.info();
+  send('brain:changed', info);
+  return info;
+}
+
 // Events from a live (voice-to-voice) model.
 function onLive(e) {
   keeper.onLive(e);
@@ -346,6 +372,11 @@ function registerIpc() {
       handlers.onDone({ text: t });
     };
 
+    if (parseSettingsCommand(text)) {
+      settings.open();
+      return reply(he ? 'פתחתי את ההגדרות.' : 'Opened the settings.');
+    }
+
     // Projects: "create a new project called X" / "פתח את הפרויקט X" / "/project new X"
     const pc = parseProjectCommand(text);
     if (pc) {
@@ -407,6 +438,13 @@ function registerIpc() {
         send('brain:changed', brains.info());
         return;
       }
+      const off = !m && matchModel(cmd.query, brains.all);
+      if (off && live()) {
+        const missing = off.type === 'ollama' && !brains.isInstalled(off);
+        return reply(missing
+          ? (he ? `${off.label} לא מותקן במחשב.` : `${off.label} is not installed on this computer.`)
+          : (he ? `${off.label} כבוי בהגדרות.` : `${off.label} is turned off in Settings.`));
+      }
       // Not a known model: treat it as a normal request.
     }
     // "click Save" / "תגלול למטה": straight to the screen, without a round through the main model.
@@ -434,18 +472,8 @@ function registerIpc() {
     await brains.refresh();
     return brains.info();
   });
-  ipcMain.handle('brain:set', async (_e, id) => {
-    interrupt();
-    const m = brains.models.find((x) => x.id === id);
-    if (m) {
-      brains.stopAll();
-      brains.active = m;
-      saveBrain(m.id);
-    }
-    const info = brains.info();
-    send('brain:changed', info);
-    return info;
-  });
+  ipcMain.handle('brain:set', (_e, id) => setBrain(id));
+  ipcMain.on('settings:open', (_e, section) => settings.open(section));
 
   ipcMain.handle('project:list', () => projectInfo());
   ipcMain.handle('project:set', (_e, id) => {
@@ -535,7 +563,10 @@ app.whenReady().then(() => {
     cursor,
     ownWindow: () => (win && !win.isDestroyed() ? win : null),
     open: openTarget,
-    onChange: ({ active }) => send('control:state', { active }),
+    onChange: ({ active }) => {
+      if (active) settings.minimize(); // it would cover the screen Cortex is about to use
+      send('control:state', { active });
+    },
     onUserStop: () => {
       interrupt();
       send('control:state', { active: false, stopped: true });
@@ -560,9 +591,10 @@ app.whenReady().then(() => {
       'Cortex tools: control_computer does whole jobs on the screen, screenshot looks at it; long-term memory; projects.',
     tools,
   });
-  const getContext = () => ({
+  // modelId: the model you are talking to. Without it (a job handed to Claude Code) only the shared instructions count.
+  const getContext = (modelId) => ({
     cwd: projects.active?.dir || cfg.claude.workspace,
-    prompt: memory.promptBlock() + projects.promptBlock(),
+    prompt: memory.promptBlock() + projects.promptBlock() + instructionsBlock(cfg.instructions, modelId),
   });
   brains = new Brains(cfg, { tools, cortexServer, askApproval, getContext, onLive, switchModel: switchFromLive });
   brains.refresh();
@@ -573,6 +605,15 @@ app.whenReady().then(() => {
     onSaved: (items) => send('memory:saved', items),
   });
 
+  settings = new SettingsWindow({
+    electron: { BrowserWindow, ipcMain, shell },
+    dataDir: app.getPath('userData'),
+    bounds: () => screen.getDisplayMatching(win.getBounds()).bounds,
+    cfg, appDir: APP_DIR, brains, projects, memory, pilot, openProject, interrupt, startsWithWindows,
+    setBrain,
+    onOpen: () => setPanel(false),
+    onChange: () => { send('config:changed'); send('brain:changed', brains.info()); },
+  });
   registerIpc();
   createWindow();
   createTray();

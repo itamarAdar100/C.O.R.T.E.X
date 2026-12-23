@@ -1,0 +1,260 @@
+// The full-screen settings window: what it may read and change. Everything takes effect at once.
+// Its page is src/renderer/settings.*; API keys go in but are never sent back to it.
+import path from 'node:path';
+import { saveKey, saveSection, saveTopLevel, resolveStt } from './config.js';
+import { synthesize } from './voice.js';
+
+const bool = (v) => typeof v === 'boolean';
+const oneOf = (...list) => (v) => list.includes(v);
+
+// The settings the page can change, and what each accepts.
+export const RULES = {
+  'claude.effort': oneOf('low', 'medium', 'high'),
+  'claude.approvalMode': oneOf('ask', 'auto'),
+  'control.model': oneOf('claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6'),
+  'control.approval': oneOf('task', 'risky'),
+  'control.cursorSpeed': oneOf('fast', 'balanced', 'calm'),
+  'memory.auto': bool,
+  'stt.provider': oneOf('auto', 'local', 'groq'),
+  'tts.provider': oneOf('edge', 'windows'),
+  'tts.edgeVoiceEnglish': (v) => /^en-(US|GB)-\w+Neural$/.test(v),
+  'tts.edgeVoiceHebrew': (v) => /^he-IL-\w+Neural$/.test(v),
+  'live.voice': (v) => /^[A-Z][a-z]{2,20}$/.test(v),
+  'live.thinkingLevel': oneOf('', 'low', 'medium', 'high'),
+  'live.googleSearch': bool,
+  'listening.silenceMs': oneOf(700, 1100, 1800, 2500),
+  'ui.speakReplies': bool,
+  'ui.hideWhenIdle': bool,
+  'ui.showPanelOnStart': bool,
+  'ui.startAt': oneOf('top', 'remember'),
+};
+
+const LINKS = {
+  gemini: 'https://aistudio.google.com/apikey',
+  groq: 'https://console.groq.com/keys',
+  ollama: 'https://ollama.com/library',
+};
+
+const MAX_INSTRUCTIONS = 4000;
+
+// Text added to a model's instructions: yours for every model, then yours for this one.
+export function instructionsBlock(ins, modelId) {
+  const text = [ins?.all, modelId && ins?.models?.[modelId]].filter((t) => t?.trim()).map((t) => t.trim()).join('\n\n');
+  return text ? `\nThe user wrote these instructions for you. Follow them; where they differ from the style rules above, they win.\n${text}\n` : '';
+}
+
+// "open Cortex settings" / "/settings". A bare "open settings" may mean the Windows ones.
+export function parseSettingsCommand(text) {
+  const t = text.trim().replace(/[.!?]+$/, '');
+  return /^\/settings$/i.test(t)
+    || /^(?:please\s+)?(?:open|show)\s+(?:me\s+)?(?:the\s+)?(?:cortex(?:'s)?|your)\s+settings$/i.test(t)
+    || /^(?:קורטקס[,\s]*)?(?:בבקשה\s+)?(?:תפתח|פתח|תראה|הצג)\s+(?:לי\s+)?את\s+ההגדרות\s+(?:שלך|של\s+קורטקס)$/.test(t);
+}
+
+// Asks the service itself. Returns { ok, message }; ok null = could not check.
+export async function checkKey(name, key, liveModel, fetchImpl = fetch) {
+  const service = name === 'gemini' ? 'Google' : 'Groq';
+  const signal = AbortSignal.timeout(10000);
+  let res;
+  try {
+    res = name === 'gemini'
+      ? await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(liveModel)}`, { headers: { 'x-goog-api-key': key }, signal })
+      : await fetchImpl('https://api.groq.com/openai/v1/models', { headers: { Authorization: `Bearer ${key}` }, signal });
+  } catch {
+    return { ok: null, message: `Saved, but ${service} could not be reached to check it.` };
+  }
+  if (res.ok) return { ok: true, message: `Saved. ${service} accepted the key.` };
+  if (res.status === 404) return { ok: true, message: `Saved. The key works, but this account can't use ${liveModel}.` };
+  if ([400, 401, 403].includes(res.status)) return { ok: false, message: `${service} did not accept this key. Copy the whole key and try again.` };
+  return { ok: null, message: `Saved, but ${service} answered with error ${res.status}, so it is not checked yet.` };
+}
+
+export class SettingsWindow {
+  // app: { electron: { BrowserWindow, ipcMain, shell }, cfg, appDir, dataDir, brains, projects, memory, pilot, openProject,
+  //   interrupt, setBrain, startsWithWindows, bounds(): the screen to open on, onOpen, onChange }
+  constructor(app) {
+    this.app = app;
+    this.win = null;
+    app.electron.ipcMain.handle('settings:call', async (e, op, ...args) => {
+      if (e.sender !== this.win?.webContents) throw new Error('Only the settings window can do this.');
+      try {
+        if (!Object.hasOwn(this.ops, op)) throw new Error(`Unknown action "${op}".`);
+        const result = await this.ops[op](...args);
+        return { state: this.state(), result };
+      } catch (err) {
+        return { state: this.state(), error: err.message };
+      }
+    });
+  }
+
+  open(section) {
+    this.app.onOpen();
+    if (this.win) {
+      if (section) this.win.webContents.send('settings:show', section);
+      this.win.show();
+      this.win.focus();
+      return;
+    }
+    const { BrowserWindow } = this.app.electron;
+    const win = new BrowserWindow({
+      ...this.app.bounds(),
+      fullscreen: true,
+      frame: false,
+      show: false,
+      backgroundColor: '#080d17',
+      title: 'Cortex settings',
+      icon: path.join(this.app.appDir, 'assets', 'icon.ico'),
+      webPreferences: {
+        preload: path.join(this.app.appDir, 'src', 'settings-preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    this.win = win;
+    win.on('closed', () => { this.win = null; });
+    win.once('ready-to-show', () => win.show());
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (e) => e.preventDefault());
+    win.loadFile(path.join(this.app.appDir, 'src', 'renderer', 'settings.html'), { hash: typeof section === 'string' ? section : '' });
+  }
+
+  minimize() {
+    this.win?.minimize();
+  }
+
+  state() {
+    const { cfg, brains, projects, memory, startsWithWindows } = this.app;
+    const hidden = new Set(cfg.hiddenModels);
+    const values = Object.fromEntries(Object.keys(RULES).map((k) => {
+      const [a, b] = k.split('.');
+      return [k, cfg[a][b]];
+    }));
+    values['stt.provider'] = cfg.sttChoice;
+    return {
+      values,
+      active: brains.active.id,
+      ollama: brains.installed.length > 0,
+      models: brains.all
+        // Local models that are not on this computer can't be switched to. Without Ollama running nobody knows.
+        .filter((m) => m.type !== 'ollama' || !brains.installed.length || brains.isInstalled(m) || m.id === brains.active.id)
+        .map((m) => ({ id: m.id, label: m.label, type: m.type, model: m.model, on: m.id === brains.active.id || !hidden.has(m.id) })),
+      keys: { gemini: !!cfg.keys.gemini, groq: !!cfg.keys.groq },
+      instructions: cfg.instructions,
+      maxInstructions: MAX_INSTRUCTIONS,
+      project: projects.active?.id || null,
+      projects: projects.list().map(({ id, name, description }) => ({ id, name, description })),
+      memory: { global: memory.read('global'), project: projects.active ? memory.read('project') : [] },
+      startsWithWindows: startsWithWindows.get(),
+      hotkeys: cfg.hotkeys,
+    };
+  }
+
+  #project(id) {
+    const p = this.app.projects.get(id);
+    if (!p) throw new Error('This project no longer exists.');
+    return p;
+  }
+
+  ops = {
+    load: async () => { await this.app.brains.refresh(); },
+
+    set: (key, value) => {
+      const { cfg, pilot, onChange } = this.app;
+      if (!Object.hasOwn(RULES, key) || !RULES[key](value)) throw new Error(`"${key}" can't be set to that.`);
+      if (value === 'groq' && !cfg.keys.groq) throw new Error('Add a Groq key first.');
+      const [section, name] = key.split('.');
+      saveSection(cfg, section, { [name]: value });
+      if (key === 'stt.provider') {
+        cfg.sttChoice = value;
+        resolveStt(cfg);
+      }
+      if (key === 'control.model') pilot.restart();
+      onChange();
+    },
+
+    model: (id, on) => {
+      const { cfg, brains, onChange } = this.app;
+      if (!brains.all.some((m) => m.id === id)) throw new Error('This model is gone.');
+      if (!on && id === brains.active.id) throw new Error('Switch to another model before turning this one off.');
+      const hidden = new Set(cfg.hiddenModels);
+      if (on) hidden.delete(id);
+      else hidden.add(id);
+      saveTopLevel(cfg, { hiddenModels: [...hidden] });
+      onChange();
+    },
+
+    use: (id) => {
+      const { cfg, brains, setBrain } = this.app;
+      const m = brains.all.find((x) => x.id === id);
+      if (m?.type === 'live' && !cfg.keys.gemini) throw new Error('Gemini needs a key first.');
+      if (cfg.hiddenModels.includes(id)) this.ops.model(id, true);
+      setBrain(id);
+    },
+
+    instructions: (target, text) => {
+      const { cfg, brains } = this.app;
+      const t = String(text).slice(0, MAX_INSTRUCTIONS);
+      const ins = { all: cfg.instructions.all, models: { ...cfg.instructions.models } };
+      if (target === 'all') ins.all = t;
+      else if (!brains.all.some((m) => m.id === target)) throw new Error('This model is gone.');
+      else if (t.trim()) ins.models[target] = t;
+      else delete ins.models[target];
+      saveTopLevel(cfg, { instructions: ins });
+    },
+
+    key: async (name, value) => {
+      const { cfg, onChange } = this.app;
+      if (!['gemini', 'groq'].includes(name)) throw new Error('Unknown key.');
+      const key = String(value).trim();
+      if (key && !/^[\w.-]{20,300}$/.test(key)) throw new Error('This does not look like a key. Copy only the key itself, without spaces.');
+      const live = cfg.models.find((m) => m.type === 'live');
+      const check = key ? await checkKey(name, key, live?.model || 'gemini-4-live') : { ok: true, message: 'The key was removed.' };
+      if (check.ok === false) throw new Error(check.message);
+      saveKey(cfg, name, key);
+      if (name === 'groq' && !key && cfg.sttChoice === 'groq') this.ops.set('stt.provider', 'auto');
+      onChange();
+      return check.message;
+    },
+
+    sample: async (lang) => {
+      const a = await synthesize(this.app.cfg, lang === 'he' ? 'שלום, אני קורטקס. ככה אני נשמע.' : 'Hello, I am Cortex. This is how I sound.');
+      return a && { mime: a.mime, data: a.data.toString('base64') };
+    },
+
+    createProject: (name, description) => {
+      if (!String(name || '').trim()) throw new Error('Give the project a name.');
+      return this.app.projects.create(String(name), String(description || '').trim()).id;
+    },
+    updateProject: (id, patch) => {
+      const { projects, openProject } = this.app;
+      this.#project(id);
+      const p = projects.update(id, patch);
+      if (projects.active?.id === id) openProject(p); // the panel shows its name
+    },
+    readProject: (id) => this.app.projects.readInstructions(this.#project(id)),
+    writeProject: (id, text) => this.app.projects.writeInstructions(this.#project(id), String(text)),
+    openProject: (id) => {
+      const p = id ? this.#project(id) : null;
+      this.app.interrupt();
+      this.app.openProject(p);
+    },
+    trashProject: async (id) => {
+      const { projects, interrupt, openProject, electron } = this.app;
+      const p = this.#project(id);
+      if (projects.active?.id === id) {
+        interrupt();
+        openProject(null);
+      }
+      await electron.shell.trashItem(p.dir);
+    },
+
+    addMemory: (fact) => { this.app.memory.save(String(fact), 'global'); },
+    removeMemory: (scope, line) => { this.app.memory.remove(line, scope === 'project' ? 'project' : 'global'); },
+
+    startWithWindows: (on) => this.app.startsWithWindows.set(!!on),
+    link: (name) => { if (Object.hasOwn(LINKS, name)) this.app.electron.shell.openExternal(LINKS[name]); },
+    folder: (id) => { this.app.electron.shell.openPath(id ? this.#project(id).dir : this.app.dataDir); },
+    close: () => { this.win?.close(); },
+  };
+}

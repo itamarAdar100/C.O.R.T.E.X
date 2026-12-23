@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('cortex', {
   setBrain: (id) => ipcRenderer.invoke('brain:set', id),
   listProjects: () => ipcRenderer.invoke('project:list'),
   setProject: (id) => ipcRenderer.invoke('project:set', id),
+  openSettings: (section) => ipcRenderer.send('settings:open', section),
   openProjectFolder: () => ipcRenderer.send('project:openFolder'),
 
   onText: on('agent:text'),
@@ -48,4 +49,5 @@ contextBridge.exposeInMainWorld('cortex', {
   onBrainChanged: on('brain:changed'),
   onControl: on('control:state'),
   onProjectChanged: on('project:changed'),
+  onConfigChanged: on('config:changed'),
 });
