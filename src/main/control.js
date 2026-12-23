@@ -79,6 +79,8 @@ export class ScreenControl {
     own?.blur(); // so typing goes to the app, not to Cortex's panel
     this.at = this.#orbCenter();
     this.cursor.show(...this.at, this.#display().scale);
+    try { this.input.userState(); } catch {} // clears an Esc tapped before control started
+    this.escDown = false;
     this.watcher = setInterval(() => this.#watchUser(), 20);
     this.onChange?.({ active: true });
   }

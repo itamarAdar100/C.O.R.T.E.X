@@ -16,6 +16,7 @@ Be fast:
 - act waits by itself until the screen is still, and returns a screenshot of the result. Use it; do not take another one,
   and add wait steps only for something slow, such as a page that is still loading.
 - Trust what you saw: once a screenshot showed that a part is done, do not go back to check it again.
+- type enters text exactly, in any language. Hebrew shows right to left and can look odd in a small screenshot: do not retype it.
 - When the next step is on a tab or page you have not seen yet, end the batch with opening it. You may put work you can
   already see and opening the next page in the same batch.
 - Do not explain or narrate between calls.

@@ -164,6 +164,7 @@ export class WinInput {
   async keys(combo) {
     const vks = keysToVk(combo);
     await this.#modifiersReleased();
+    if (vks.includes(0x1b)) this.ownEscUntil = Date.now() + 250; // Cortex's own Esc is not yours
     const ext = (vk) => (EXTENDED.has(vk) ? 1 : 0);
     this.#send(vks.map((vk) => this.#key(vk, 0, ext(vk))));
     await sleep(15);
@@ -184,11 +185,14 @@ export class WinInput {
     }
   }
 
-  // What the user is physically pressing now, or null while it could be Cortex's own input.
+  // What the user is physically pressing now. Buttons are ignored while they could be Cortex's own clicks.
   userState() {
-    if (Date.now() < this.quietUntil) return null;
-    const down = (vk) => (win32().GetAsyncKeyState(vk) & 0x8000) !== 0;
-    return { esc: down(0x1b), button: down(0x01) || down(0x02) };
+    const k = win32().GetAsyncKeyState;
+    // Esc counts even while Cortex moves the pointer, and bit 0 ("pressed since the last look")
+    // catches a quick tap that came and went while the main thread was busy.
+    const esc = (k(0x1b) & 0x8001) !== 0 && Date.now() >= (this.ownEscUntil || 0);
+    const button = Date.now() >= this.quietUntil && ((k(0x01) | k(0x02)) & 0x8000) !== 0;
+    return { esc, button };
   }
 
   // Hold to talk: resolves once any key of the combo is released (or after maxMs).
