@@ -38,6 +38,9 @@ let panelBelow = false; // the orb is in the top half of the screen, so the pane
 let orbHome = null; // where the orb was before the panel opened
 let keyWatch; // separate helper, so waiting for a key release never blocks screen control
 let holding = false;
+const ORB_GAP = 16; // the orb rests this far below the top edge, and falls through it when it goes idle
+let tuckedNow = false;
+let pourFrom = null; // the window's bounds before it was stretched for the pour animation
 let turn = 0; // increments on every new request / interruption, so stale audio is dropped
 let ttsChain = Promise.resolve();
 let chunker = new SentenceChunker();
@@ -83,7 +86,7 @@ function setPanel(open) {
 function createWindow() {
   const { width, height } = sizes(false);
   const wa = screen.getPrimaryDisplay().workArea;
-  const pos = (cfg.ui.startAt === 'remember' && cfg.ui.position) || { x: Math.round(wa.x + (wa.width - width) / 2), y: wa.y };
+  const pos = (cfg.ui.startAt === 'remember' && cfg.ui.position) || { x: Math.round(wa.x + (wa.width - width) / 2), y: wa.y + ORB_GAP };
 
   win = new BrowserWindow({
     width,
@@ -478,7 +481,7 @@ function registerIpc() {
   // Glides the orb to the top edge of its screen, before it slides out of view.
   ipcMain.handle('ui:goToTop', async () => {
     const from = win.getBounds();
-    const top = screen.getDisplayMatching(from).workArea.y;
+    const top = screen.getDisplayMatching(from).workArea.y + ORB_GAP;
     const steps = Math.min(24, Math.ceil(Math.abs(from.y - top) / 8));
     let expected = from.y;
     for (let i = 1; i <= steps; i++) {
@@ -491,7 +494,28 @@ function registerIpc() {
     }
   });
   // While hidden, clicks go through to whatever is underneath.
-  ipcMain.on('ui:tucked', (_e, on) => win.setIgnoreMouseEvents(!!on));
+  ipcMain.on('ui:tucked', (_e, on) => {
+    tuckedNow = !!on;
+    win.setIgnoreMouseEvents(tuckedNow || !!pourFrom);
+  });
+  // For the pour animation the window reaches up to the screen's edge (the gap above the
+  // orb is what it falls through) and is wider, so the strings can spread. Clicks pass through.
+  ipcMain.handle('ui:pourMode', (_e, on) => {
+    if (on && !pourFrom) {
+      const b = win.getBounds();
+      const o = orbBox();
+      const top = screen.getDisplayMatching(b).bounds.y;
+      const w = Math.round(o * 2.5);
+      pourFrom = b;
+      win.setIgnoreMouseEvents(true);
+      win.setBounds({ x: Math.round(b.x + b.width - o / 2 - w / 2), y: top, width: w, height: b.y + b.height - top });
+    } else if (!on && pourFrom) {
+      const b = pourFrom;
+      pourFrom = null;
+      if (!panelOpen) win.setBounds(b);
+      win.setIgnoreMouseEvents(tuckedNow);
+    }
+  });
 }
 
 // ---------- Startup ----------

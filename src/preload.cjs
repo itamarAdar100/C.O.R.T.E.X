@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('cortex', {
   dragEnd: () => ipcRenderer.send('ui:dragEnd'),
   quit: () => ipcRenderer.send('app:quit'),
   goToTop: () => ipcRenderer.invoke('ui:goToTop'),
+  pourMode: (on) => ipcRenderer.invoke('ui:pourMode', on),
   setTucked: (on) => ipcRenderer.send('ui:tucked', on),
   listBrains: () => ipcRenderer.invoke('brain:list'),
   setBrain: (id) => ipcRenderer.invoke('brain:set', id),

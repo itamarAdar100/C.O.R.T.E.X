@@ -3,6 +3,7 @@
 import { Orb } from './orb.js';
 import { LiveVoice } from './live.js';
 import { ControlTint } from './control-tint.js';
+import { Pour } from './pour.js';
 
 const api = window.cortex;
 const $ = (id) => document.getElementById(id);
@@ -50,13 +51,25 @@ let tuckTimer = null;
 let panelIsOpen = false;
 let hovering = false;
 
+// The string orb's ball is about 0.76 of half its canvas (see `size` in orb.js).
+const pour = new Pour($('orb'), { radius: 0.76 });
+let leaving = false;
+
+// Comes back the way it left: rises out of the top edge. Never waits: the mic starts at once.
 function untuck() {
   clearTimeout(tuckTimer);
-  if (!tucked) return;
+  if (!tucked && !leaving) return;
   tucked = false;
+  leaving = false;
   orb.paused = false;
   api.setTucked(false);
   document.body.classList.remove('tucked');
+  pour.arrive().then((done) => {
+    if (done && !tucked && !leaving) {
+      api.pourMode(false);
+      document.body.classList.remove('pour');
+    }
+  });
 }
 
 function tuckSoon(delay = 1500) {
@@ -69,10 +82,16 @@ async function tuck() {
   if (tucked || busy()) return;
   await api.goToTop();
   if (tucked || busy()) return;
+  // Falls into the top edge and flows out along it.
+  leaving = true;
+  await api.pourMode(true);
+  document.body.classList.add('pour');
+  if (!leaving || !(await pour.leave()) || !leaving) return; // called back meanwhile
+  leaving = false;
   tucked = true;
   api.setTucked(true);
   document.body.classList.add('tucked');
-  setTimeout(() => { if (tucked) orb.paused = true; }, 700); // after the animation
+  orb.paused = true;
 }
 
 // Ctrl+Alt+H, the tray icon, or starting Cortex again: show it for a while, or send it away.
