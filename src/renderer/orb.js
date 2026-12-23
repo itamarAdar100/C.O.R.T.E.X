@@ -1,6 +1,6 @@
-// The Cortex "aurora lens": a dark glass lens with ribbons of light in shades
-// of blue that flow through it. The ribbons react to your voice while
-// listening, orbit while thinking, and dance to Cortex's voice while speaking.
+// The Cortex orb: a slowly turning sphere woven from thin strings of blue light,
+// with nothing behind it. The strings ripple to your voice while listening, spin
+// while thinking, and dance to Cortex's voice while speaking.
 
 const VERT = `
 attribute vec2 aPos;
@@ -8,7 +8,7 @@ varying vec2 vUv;
 void main() { vUv = aPos; gl_Position = vec4(aPos, 0.0, 1.0); }
 `;
 
-const RIBBONS = 5;
+const STRINGS = 30;
 
 const FRAG = `
 precision highp float;
@@ -16,86 +16,67 @@ varying vec2 vUv;
 uniform float uTime;
 uniform float uLevel;   // 0..1 live audio level
 uniform float uEnergy;  // 0..1 overall brightness / size
-uniform float uAmp;     // base wave height
-uniform float uFreq;    // wave detail
-uniform float uRot;     // accumulated rotation (thinking)
-uniform float uArc;     // accumulated angle of the rim highlight
+uniform float uAmp;     // base ripple height
+uniform float uFreq;    // ripple detail
+uniform float uRot;     // accumulated tilt (thinking)
+uniform float uSpin;    // accumulated turn of the sphere
 uniform float uWarn;    // 0..1 error tint
-uniform vec3 uCols[${RIBBONS}];
+uniform float uPx;      // size of one pixel
 
-const float PI = 3.14159265;
+const float TAU = 6.2831853;
+
+// Height of string i at x. Each string is a meridian of a turning sphere, plus a ripple.
+float stringY(float i, float x) {
+  float a = i / float(${STRINGS}) * TAU + uSpin;
+  float env = sqrt(max(0.0, 1.0 - x * x));
+  float ripple = sin(x * uFreq * 2.0 + i * 0.9 + uTime * 1.7) * 0.6
+               + sin(x * uFreq * 3.7 - i * 1.7 - uTime * 2.6) * 0.4;
+  return env * (cos(a) * 0.92 + (uAmp + 0.5 * uLevel) * ripple * env);
+}
 
 void main() {
-  float lensR = 0.70 + 0.05 * uEnergy + 0.08 * uLevel + 0.012 * sin(uTime * 1.4);
-  vec2 p = vUv / lensR;
-  float r = length(p);
-
-  // rotate the ribbon field (orbiting while thinking)
+  float size = 0.74 + 0.05 * uEnergy + 0.07 * uLevel + 0.012 * sin(uTime * 1.4);
+  vec2 p = vUv / size;
   float c = cos(uRot), s = sin(uRot);
   vec2 q = mat2(c, -s, s, c) * p;
 
-  // dark glass body with a soft vertical gradient
-  float inside = smoothstep(1.0, 0.975, r);
-  vec3 col = mix(vec3(0.010, 0.020, 0.060), vec3(0.020, 0.055, 0.130), 0.5 - 0.5 * q.y) * inside;
-
-  // ribbons of light
-  float amp = uAmp + 0.55 * uLevel;
   vec3 light = vec3(0.0);
-  for (int i = 0; i < ${RIBBONS}; i++) {
-    float fi = float(i);
-    float env = pow(max(0.0, 1.0 - q.x * q.x), 1.6);           // pinch at the lens edges
-    float ph = fi * 1.7 + uTime * (0.55 + 0.23 * fi);
-    float y = amp * env * (
-        0.62 * sin(q.x * (uFreq + fi * 0.9) + ph)
-      + 0.38 * sin(q.x * (uFreq * 2.1 - fi * 0.6) - ph * 1.3)) * (0.75 + 0.25 * sin(uTime * 0.8 + fi));
-    y += (fi - 2.0) * 0.045 * (1.0 - uLevel * 0.6);              // fan out a little at rest
-    float d = abs(q.y - y);
-    float w = 0.018 + 0.035 * uEnergy * env + 0.03 * uLevel;
-    float core = exp(-(d * d) / (w * w * 0.35));
-    float glow = exp(-d / (w * 3.0)) * 0.45;
-    light += uCols[i] * (core + glow) * (0.35 + 0.65 * env);
+  float w = max(uPx / size * 0.8, 0.010 + 0.006 * uEnergy);
+  float x = clamp(q.x, -0.985, 0.985);                      // round off the ends
+  float fade = mix(0.3, 1.0, smoothstep(1.0, 0.75, abs(x))); // strings crowd together there
+  for (int k = 0; k < ${STRINGS}; k++) {
+    float i = float(k);
+    float y = stringY(i, x);
+    float slope = (stringY(i, x + 0.006) - stringY(i, x - 0.006)) / 0.012;
+    float d = abs(q.y - y) / sqrt(1.0 + slope * slope);     // true distance, so steep parts stay thin
+    d = length(vec2(d, q.x - x));
+    float front = 0.5 + 0.5 * sin(i / float(${STRINGS}) * TAU + uSpin); // nearer strings are brighter
+    float t = fract(i * 0.381966);
+    vec3 col = mix(vec3(0.08, 0.30, 1.00), vec3(0.10, 0.80, 1.00), t);
+    col = mix(col, vec3(0.62, 0.90, 1.00), front * front * 0.45);
+    float core = exp(-(d * d) / (w * w));
+    float glow = exp(-d / (w * 3.0)) * 0.09;
+    light += col * (core + glow) * (0.22 + 0.78 * front) * fade;
   }
-  light *= 0.55 + 0.6 * uEnergy + 0.5 * uLevel;
-  col += light * inside;
-
-  // glass rim with a travelling highlight arc
-  float ang = atan(p.y, p.x);
-  float da = abs(mod(ang - uArc + PI, 2.0 * PI) - PI);
-  float arc = exp(-da * da * 2.5);
-  float rim = exp(-abs(r - 1.0) * 55.0);
-  vec3 rimCol = mix(vec3(0.25, 0.55, 1.0), vec3(0.75, 0.95, 1.0), arc);
-  col += rimCol * rim * (0.25 + 0.35 * uEnergy + 0.9 * arc * (0.3 + uEnergy));
-
-  // soft halo outside the lens
-  float halo = exp(-max(0.0, r - 1.0) * 7.0) * (1.0 - inside) * (0.18 + 0.4 * uEnergy + 0.5 * uLevel);
-  col += vec3(0.15, 0.45, 1.0) * halo;
+  light *= 0.75 + 0.45 * uEnergy + 0.5 * uLevel;
 
   // error tint
-  col = mix(col, col.bgr * vec3(1.6, 0.5, 0.6), uWarn);
+  light = mix(light, light.bgr * vec3(1.4, 0.45, 0.6), uWarn);
 
-  float a = clamp(max(inside * 0.92, max(rim * 0.9, halo * 1.2)), 0.0, 1.0);
-  a = max(a, clamp(dot(col, vec3(0.33)), 0.0, 1.0));
-  float edge = smoothstep(1.0, 0.86, length(vUv)); // fade out before the canvas edge
-  gl_FragColor = vec4(col * edge, a * edge);
+  light *= smoothstep(1.0, 0.88, length(vUv));              // fade out before the canvas edge
+  light = 1.0 - exp(-light * 1.25);                         // soften where strings cross
+  float a = max(light.r, max(light.g, light.b));            // only the light itself is visible
+  gl_FragColor = vec4(light, a);
 }
 `;
 
-// Shades of blue for the ribbons: ice, cyan, azure, sapphire, periwinkle.
-const BLUES = [
-  [0.70, 0.92, 1.00],
-  [0.20, 0.85, 1.00],
-  [0.15, 0.55, 1.00],
-  [0.10, 0.28, 0.95],
-  [0.45, 0.50, 1.00],
-];
-
-// Per state: energy, amp, freq, rotation speed, arc speed, warn.
+// Per state: energy, amp, freq, tilt speed, spin speed, warn.
 const STATES = {
-  idle:      { energy: 0.2, amp: 0.09, freq: 2.2, rot: 0.0, arc: 0.5, warn: 0 },
-  listening: { energy: 0.70, amp: 0.10, freq: 3.0, rot: 0.0, arc: 1.6, warn: 0 },
-  thinking:  { energy: 0.50, amp: 0.16, freq: 2.6, rot: 1.6, arc: 5.5, warn: 0 },
-  speaking:  { energy: 0.85, amp: 0.12, freq: 4.2, rot: 0.0, arc: 2.2, warn: 0 },
-  error:     { energy: 0.45, amp: 0.05, freq: 2.0, rot: 0.0, arc: 0.8, warn: 1 },
+  idle:      { energy: 0.3, amp: 0.05, freq: 1.6, rot: 0.0, spin: 0.35, warn: 0 },
+  listening: { energy: 0.70, amp: 0.06, freq: 2.2, rot: 0.0, spin: 0.6, warn: 0 },
+  thinking:  { energy: 0.60, amp: 0.12, freq: 1.8, rot: 1.3, spin: 2.4, warn: 0 },
+  speaking:  { energy: 0.85, amp: 0.07, freq: 2.6, rot: 0.0, spin: 0.9, warn: 0 },
+  error:     { energy: 0.50, amp: 0.03, freq: 1.4, rot: 0.0, spin: 0.3, warn: 1 },
 };
 
 export class Orb {
@@ -106,7 +87,8 @@ export class Orb {
     this.targetLevel = 0;
     this.cur = { ...STATES.idle };
     this.rot = 0;
-    this.arc = Math.PI * 0.75;
+    this.spin = 0;
+    this.paused = false; // true while hidden: nothing is drawn
     this.gl = canvas.getContext('webgl', { premultipliedAlpha: true, alpha: true, antialias: true });
     if (this.gl) {
       try { this.#init(); } catch (err) { console.warn('WebGL orb failed, using 2D orb', err); this.gl = null; }
@@ -148,10 +130,9 @@ export class Orb {
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     this.u = {};
-    for (const n of ['uTime', 'uLevel', 'uEnergy', 'uAmp', 'uFreq', 'uRot', 'uArc', 'uWarn', 'uCols']) {
+    for (const n of ['uTime', 'uLevel', 'uEnergy', 'uAmp', 'uFreq', 'uRot', 'uSpin', 'uWarn', 'uPx']) {
       this.u[n] = gl.getUniformLocation(prog, n);
     }
-    gl.uniform3fv(this.u.uCols, BLUES.flat());
     gl.clearColor(0, 0, 0, 0);
   }
 
@@ -167,6 +148,11 @@ export class Orb {
   }
 
   #frame(now) {
+    if (this.paused) {
+      this.last = now;
+      requestAnimationFrame((ts) => this.#frame(ts));
+      return;
+    }
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     const target = STATES[this.state];
@@ -175,7 +161,7 @@ export class Orb {
     const lk = this.targetLevel > this.level ? 1 - Math.exp(-dt * 30) : 1 - Math.exp(-dt * 8);
     this.level += (this.targetLevel - this.level) * lk;
     this.rot += dt * this.cur.rot;
-    this.arc += dt * this.cur.arc;
+    this.spin += dt * (this.cur.spin + this.level);
 
     this.#resize();
     const t = (now - this.start) / 1000;
@@ -188,7 +174,8 @@ export class Orb {
       gl.uniform1f(this.u.uAmp, this.cur.amp);
       gl.uniform1f(this.u.uFreq, this.cur.freq);
       gl.uniform1f(this.u.uRot, this.rot);
-      gl.uniform1f(this.u.uArc, this.arc);
+      gl.uniform1f(this.u.uSpin, this.spin);
+      gl.uniform1f(this.u.uPx, 2 / Math.max(1, this.canvas.height));
       gl.uniform1f(this.u.uWarn, this.cur.warn);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     } else {
@@ -201,53 +188,27 @@ export class Orb {
   #draw2d(t) {
     const c = this.ctx2d;
     const { width: W, height: H } = this.canvas;
-    const cx = W / 2, cy = H / 2, half = Math.min(W, H) / 2;
     const { energy, amp, freq, warn } = this.cur;
-    const R = half * (0.70 + 0.05 * energy + 0.08 * this.level);
-    const rgb = (v, a) => {
-      const [r, g, b] = warn > 0.5 ? [v[2], v[1] * 0.5, v[0] * 0.6] : v;
-      return `rgba(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)},${a})`;
-    };
+    const R = (Math.min(W, H) / 2) * (0.74 + 0.05 * energy + 0.07 * this.level);
+    c.setTransform(1, 0, 0, 1, 0, 0);
     c.clearRect(0, 0, W, H);
-    const halo = c.createRadialGradient(cx, cy, R * 0.9, cx, cy, half);
-    halo.addColorStop(0, `rgba(40,115,255,${0.2 + 0.4 * energy})`);
-    halo.addColorStop(1, 'rgba(40,115,255,0)');
-    c.fillStyle = halo;
-    c.fillRect(0, 0, W, H);
-    c.save();
-    c.beginPath();
-    c.arc(cx, cy, R, 0, Math.PI * 2);
-    c.fillStyle = 'rgba(4,10,28,0.92)';
-    c.fill();
-    c.clip();
-    c.translate(cx, cy);
+    c.translate(W / 2, H / 2);
     c.rotate(this.rot);
-    c.globalCompositeOperation = 'lighter';
-    const a = (amp + 0.55 * this.level) * R;
-    BLUES.forEach((col, i) => {
+    c.lineWidth = Math.max(1, R * 0.018);
+    for (let i = 0; i < STRINGS; i++) {
+      const a = (i / STRINGS) * Math.PI * 2 + this.spin;
+      const front = 0.5 + 0.5 * Math.sin(a);
       c.beginPath();
-      for (let x = -1; x <= 1.001; x += 0.04) {
-        const env = Math.pow(Math.max(0, 1 - x * x), 1.6);
-        const ph = i * 1.7 + t * (0.55 + 0.23 * i);
-        const y = a * env * (0.62 * Math.sin(x * (freq + i * 0.9) + ph) + 0.38 * Math.sin(x * (freq * 2.1 - i * 0.6) - ph * 1.3))
-          + (i - 2) * 0.045 * R;
-        if (x === -1) c.moveTo(x * R, y); else c.lineTo(x * R, y);
+      for (let n = 0; n <= 48; n++) {
+        const x = -1 + n / 24;
+        const env = Math.sqrt(Math.max(0, 1 - x * x));
+        const ripple = 0.6 * Math.sin(x * freq * 2 + i * 0.9 + t * 1.7) + 0.4 * Math.sin(x * freq * 3.7 - i * 1.7 - t * 2.6);
+        const y = env * (Math.cos(a) * 0.92 + (amp + 0.5 * this.level) * ripple * env);
+        c.lineTo(x * R, y * R);
       }
-      c.strokeStyle = rgb(col, 0.55 + 0.4 * energy);
-      c.lineWidth = Math.max(1.5, R * (0.03 + 0.05 * energy));
-      c.shadowColor = rgb(col, 1);
-      c.shadowBlur = R * 0.25;
+      const alpha = (0.2 + 0.7 * front) * (0.7 + 0.3 * energy);
+      c.strokeStyle = warn > 0.5 ? `rgba(255,70,100,${alpha})` : `rgba(${20 + 90 * front},${90 + ((i * 53) % 120)},255,${alpha})`;
       c.stroke();
-    });
-    c.restore();
-    c.beginPath();
-    c.arc(cx, cy, R, 0, Math.PI * 2);
-    c.strokeStyle = `rgba(120,180,255,${0.35 + 0.4 * energy})`;
-    c.lineWidth = Math.max(1, R * 0.025);
-    c.stroke();
-    c.beginPath();
-    c.arc(cx, cy, R, this.arc - 0.5, this.arc + 0.5);
-    c.strokeStyle = 'rgba(200,240,255,0.9)';
-    c.stroke();
+    }
   }
 }

@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 public static class CortexInput {
   [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern void mouse_event(uint f, int dx, int dy, int data, UIntPtr extra);
   [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
@@ -32,6 +33,14 @@ public static class CortexInput {
     for (int i = 0; i < parts.Length; i++) vks[i] = Convert.ToByte(parts[i], 16);
     foreach (byte vk in vks) { keybd_event(vk, 0, IsExt(vk) ? EXT : 0, UIntPtr.Zero); Thread.Sleep(15); }
     for (int i = vks.Length - 1; i >= 0; i--) { keybd_event(vks[i], 0, KEYUP | (IsExt(vks[i]) ? EXT : 0), UIntPtr.Zero); Thread.Sleep(15); }
+  }
+  // Returns once any of the keys is released (or after maxMs).
+  public static void WaitUp(string csv, int maxMs) {
+    string[] parts = csv.Split(',');
+    for (int t = 0; t < maxMs; t += 15) {
+      foreach (string p in parts) if ((GetAsyncKeyState(Convert.ToInt32(p, 16)) & 0x8000) == 0) return;
+      Thread.Sleep(15);
+    }
   }
   static bool IsExt(byte vk) { return (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5B || vk == 0x5C; }
 }
@@ -72,7 +81,9 @@ export class WinInput {
   #start() {
     if (this.proc) return;
     if (process.platform !== 'win32') throw new Error('Screen control is only available on Windows.');
-    this.proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-NoLogo', '-Command', '-'], {
+    // An explicit read loop: PowerShell's own "-Command -" mode can stall without running anything.
+    const loop = 'while ($null -ne ($l = [Console]::In.ReadLine())) { Invoke-Expression $l }';
+    this.proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-NoLogo', '-Command', loop], {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -105,13 +116,13 @@ export class WinInput {
     }
   }
 
-  run(psLine) {
+  run(psLine, timeoutMs = 15000) {
     this.#start();
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
       this.queue.push({ id, resolve, reject });
       this.proc.stdin.write(`${psLine}\nWrite-Output "__CORTEX_DONE_${id}__"\n`);
-      setTimeout(() => reject(new Error('Input action timed out.')), 15000);
+      setTimeout(() => reject(new Error('Input action timed out.')), timeoutMs);
     });
   }
 
@@ -123,6 +134,9 @@ export class WinInput {
   drag(x1, y1, x2, y2) { return this.run(`[CortexInput]::Drag(${x1 | 0}, ${y1 | 0}, ${x2 | 0}, ${y2 | 0})`); }
   scroll(x, y, clicks) { return this.run(`[CortexInput]::Scroll(${x | 0}, ${y | 0}, ${clicks | 0})`); }
   keys(combo) { return this.run(`[CortexInput]::Keys("${keysToVk(combo).join(',')}")`); }
+
+  waitUp(combo, maxMs) { return this.run(`[CortexInput]::WaitUp("${keysToVk(combo).join(',')}", ${maxMs | 0})`, maxMs + 5000); }
+  warmUp() { return this.run('$null'); }
 
   dispose() {
     try { this.proc?.stdin.end(); this.proc?.kill(); } catch { /* ignore */ }

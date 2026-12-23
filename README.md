@@ -1,12 +1,12 @@
 # C.O.R.T.E.X
 
-**Contextual Orchestration, Reasoning & Task EXecution**: a small glowing "aurora lens" that floats on top of your Windows 11 screen. Talk to it in Hebrew or English, and it answers out loud. The brain is Claude Code, so it can use your files and terminal, search the web, see and control your screen, connect to MCP servers, and hand work to sub-agents.
+**Contextual Orchestration, Reasoning & Task EXecution**: a small glowing orb that floats on top of your Windows 11 screen. Talk to it in Hebrew or English, and it answers out loud. The brain is Claude Code, so it can use your files and terminal, search the web, see and control your screen, connect to MCP servers, and hand work to sub-agents.
 
 ![Cortex states](docs/orb-states.png)
 
 ## What it does
 
-- **Tiny, always on top.** A dark glass lens with ribbons of light in shades of blue. The ribbons drift when it's idle, follow your voice while it listens, orbit while it thinks, and dance to its own voice while it speaks. You can drag it anywhere.
+- **Tiny, and gone when idle.** A sphere woven from thin strings of blue light, with nothing behind it. It drops down from the top of the screen when you talk to it, ripples with your voice, spins while it thinks, dances to its own voice, then slides back up and disappears.
 - **Memory, like Claude's.** It remembers you across conversations: your preferences, people, and decisions. That works with every model. Say *"remember that…"* / *"תזכור ש…"*, or just talk and it saves what matters. Memory is plain Markdown you can open and edit (tray menu > **Open memory file**).
 - **Projects.** Say *"create a new project called…"* / *"צור פרויקט חדש בשם…"*, type `/project new …`, or let Cortex suggest one. Each project is a folder in `Documents\Cortex Projects` with everything an AI needs:
   - instructions (`CLAUDE.md`) and its own memory
@@ -55,19 +55,22 @@ Even if `ANTHROPIC_API_KEY` is set on your PC, Cortex ignores it by default, so 
    ```powershell
    npm start
    ```
-   The orb appears in the bottom-right corner. Windows asks for microphone access the first time.
+   The orb appears at the top of the screen. Windows asks for microphone access the first time.
 
 ## Using it
 
 | Action | How |
 |---|---|
-| Talk | Click the orb, or `Ctrl+Alt+Space`. It stops listening when you stop talking. |
+| Hold to talk | Hold `Ctrl+Space`, speak, release. In Cortex's own window, `Space` alone works while the text box is empty. Change it with `hotkeys.hold`. |
+| Talk hands-free | Click the orb, or `Ctrl+Alt+C`. It stops listening when you stop talking. |
+| Quit | **Quit** button in the panel (`Ctrl+Alt+T`), say "quit Cortex" / "תסגור את עצמך", type `/quit`, or right-click the tray icon (often behind the **^** arrow) > **Quit Cortex**. |
+| Start | Double-click `Start Cortex.bat`. Tray menu > **Start with Windows** starts it at sign-in. |
 | Interrupt | Click the orb while it's thinking or talking. |
 | Text panel | Right-click the orb, or `Ctrl+Alt+T`. |
-| Hide / show | `Ctrl+Alt+H`, or click the tray icon. |
+| Hide / show | It hides by itself above the top of the screen when idle, and drops down when you talk to it. `Ctrl+Alt+H` or a click on the tray icon shows it. Set `ui.hideWhenIdle` to `false` to keep it visible. |
 | Mute the voice | 🔊 button in the panel. |
 | New conversation | ＋ button in the panel, or the tray menu. |
-| Move it | Drag the orb. The position is remembered. |
+| Move it | Drag the orb. It starts at the top centre each time; set `ui.startAt` to `"remember"` to keep your position. |
 | Projects | "create a new project called …", "open project …", "list my projects", "close the project" (Hebrew works too), `/project new <name>`, `/project <name>`, `/projects`, or the 📁 dropdown in the panel. |
 | Memory | "remember that …" / "תזכור ש…". Ask "what do you remember about me?" to check, or "forget …" to delete. |
 | Switch model | Say "switch to Qwen" / "תעבור לקלוד", type `/model <name>` (`/model` alone lists them), or use the panel's dropdown. |
@@ -110,7 +113,7 @@ I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech
 | `src/main/winInput.js` | Mouse and keyboard through a persistent PowerShell helper (no native modules) |
 | `src/main/voice.js` | Speech-to-text (Groq / OpenAI / ElevenLabs) and text-to-speech (Edge / Windows / OpenAI / ElevenLabs) |
 | `src/main/speechText.js` | Splits Claude's streamed text into speakable sentences and skips code |
-| `src/renderer/orb.js` | WebGL "aurora lens" shader, with a Canvas 2D fallback |
+| `src/renderer/orb.js` | WebGL string-sphere shader, with a Canvas 2D fallback |
 | `src/renderer/app.js` | Mic recording, silence detection, playback queue, panel |
 | `src/renderer/stt-worker.js` | Local Whisper (transformers.js, WebGPU or CPU) |
 

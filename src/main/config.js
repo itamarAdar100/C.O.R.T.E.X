@@ -30,7 +30,7 @@ export const DEFAULTS = {
     // 'windows' = built-in Windows voices (free, offline, more robotic).
     // 'openai' | 'elevenlabs' = paid.   'none' = text only.
     provider: 'edge',
-    edgeVoiceEnglish: 'en-US-AndrewNeural',
+    edgeVoiceEnglish: 'en-US-BrianNeural',
     edgeVoiceHebrew: 'he-IL-AvriNeural', // female: 'he-IL-HilaNeural'
     openaiModel: 'gpt-4o-mini-tts',
     openaiVoice: 'onyx',
@@ -92,13 +92,16 @@ export const DEFAULTS = {
     orbSize: 84,
     panelWidth: 400,
     panelHeight: 560,
-    position: null, // remembered {x, y}
+    startAt: 'top', // 'top' = top centre on every start, 'remember' = where you last dragged it
+    position: null, // last dragged {x, y}
     speakReplies: true,
     showPanelOnStart: false,
+    hideWhenIdle: true, // slide up off the top of the screen when there is nothing to do
   },
 
   hotkeys: {
-    talk: 'Control+Alt+Space',
+    hold: 'Control+Space', // hold to talk, release to send (plain Space also works inside Cortex's own window)
+    talk: 'Control+Alt+C', // press once; stops by itself when you go quiet
     togglePanel: 'Control+Alt+T',
     toggleVisible: 'Control+Alt+H',
   },

@@ -33,7 +33,48 @@ function setState(s) {
   ui.status.classList.toggle('show', !!STATUS_TEXT[s]);
   ui.micBtn.classList.toggle('rec', s === 'listening');
   if (s === 'idle' || s === 'thinking') orb.setLevel(0);
+  if (s === 'idle') tuckSoon();
+  else untuck();
 }
+
+// ---------- Hiding at the top of the screen while idle ----------
+
+let tucked = false;
+let tuckTimer = null;
+let panelIsOpen = false;
+let hovering = false;
+
+function untuck() {
+  clearTimeout(tuckTimer);
+  if (!tucked) return;
+  tucked = false;
+  orb.paused = false;
+  api.setTucked(false);
+  document.body.classList.remove('tucked');
+}
+
+function tuckSoon(delay = 1500) {
+  clearTimeout(tuckTimer);
+  if (cfg?.ui.hideWhenIdle) tuckTimer = setTimeout(tuck, delay);
+}
+
+async function tuck() {
+  const busy = () => state !== 'idle' || panelIsOpen || hovering || down || holding;
+  if (tucked || busy()) return;
+  await api.goToTop();
+  if (tucked || busy()) return;
+  tucked = true;
+  api.setTucked(true);
+  document.body.classList.add('tucked');
+  setTimeout(() => { if (tucked) orb.paused = true; }, 700); // after the animation
+}
+
+// Ctrl+Alt+H, the tray icon, or starting Cortex again: show it for a while, or send it away.
+api.onToggleVisible((opts) => {
+  if (!tucked && !opts?.show) { hovering = false; return tuck(); }
+  untuck();
+  if (state === 'idle') tuckSoon(6000);
+});
 
 function flashError() {
   setState('error');
@@ -245,10 +286,14 @@ function stopAudio() {
 
 // ---------- Microphone ----------
 
+let starting = false; // waiting for the microphone to open
+let holding = false; // a hold-to-talk key is down
+let sttSeq = 0; // increments on interruption, so a stale transcription is dropped
 let rec = null; // { stream, recorder, chunks, analyser, ... }
 
-async function startListening() {
-  if (rec) return;
+async function startListening(hold = false) {
+  if (rec || starting) return;
+  starting = true;
   stopAudio();
   if (!agentDone) api.stop();
   let stream;
@@ -260,6 +305,13 @@ async function startListening() {
     addError(`Microphone unavailable: ${err.message}`);
     flashError();
     return;
+  } finally {
+    starting = false;
+  }
+  if (hold && !holding) { // released before the microphone opened
+    stream.getTracks().forEach((t) => t.stop());
+    setState('idle');
+    return;
   }
   const c = ctx();
   const srcNode = c.createMediaStreamSource(stream);
@@ -270,7 +322,7 @@ async function startListening() {
   const recorder = new MediaRecorder(stream, { mimeType: mime });
   const chunks = [];
   recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-  rec = { stream, recorder, chunks, analyser, srcNode, mime, started: performance.now(), heard: false, lastVoice: 0, cancelled: false };
+  rec = { stream, recorder, chunks, analyser, srcNode, mime, started: performance.now(), heard: false, lastVoice: 0, cancelled: false, hold };
   recorder.onstop = () => finishListening(rec);
   recorder.start(250);
   setState('listening');
@@ -293,8 +345,8 @@ function vadLoop(r) {
       r.lastVoice = now;
     }
     const elapsed = now - r.started;
-    if (r.heard && now - r.lastVoice > L.silenceMs) return stopListening();
-    if (!r.heard && elapsed > 7000) return stopListening(true); // nothing said
+    if (!r.hold && r.heard && now - r.lastVoice > L.silenceMs) return stopListening();
+    if (!r.hold && !r.heard && elapsed > 7000) return stopListening(true); // nothing said
     if (elapsed > L.maxMs) return stopListening();
     requestAnimationFrame(tick);
   };
@@ -317,11 +369,13 @@ async function finishListening(r) {
     return;
   }
   setState('transcribing');
+  const seq = ++sttSeq;
   const blob = new Blob(r.chunks, { type: r.mime });
   try {
     const text = cfg.stt.provider === 'local'
       ? await localTranscribe(blob)
       : (await api.transcribe(new Uint8Array(await blob.arrayBuffer()), r.mime)).text;
+    if (seq !== sttSeq) return; // interrupted meanwhile
     if (!text || /^[\s.,!?…-]*$/.test(text)) {
       setState('idle');
       return;
@@ -403,28 +457,70 @@ wrap.addEventListener('pointerup', () => {
   if (wasDrag) api.dragEnd();
   else onOrbClick();
 });
+wrap.addEventListener('pointerenter', () => { hovering = true; });
+wrap.addEventListener('pointerleave', () => { hovering = false; if (state === 'idle') tuckSoon(); });
 wrap.addEventListener('contextmenu', (e) => {
   e.preventDefault();
   api.setPanel();
 });
 
-function onOrbClick() {
-  if (state === 'listening') return stopListening();
-  if (state === 'thinking' || state === 'speaking' || state === 'transcribing') {
-    // Interrupt: stop talking / working.
-    stopAudio();
-    api.stop();
-    agentDone = true;
-    currentBubble?.classList.remove('typing');
-    currentBubble = null;
-    setState('idle');
-    return;
-  }
-  startListening();
+// If Cortex is thinking or talking, stops it and returns true.
+function interrupt() {
+  if (state !== 'thinking' && state !== 'speaking' && state !== 'transcribing') return false;
+  sttSeq++;
+  stopAudio();
+  api.stop();
+  agentDone = true;
+  currentBubble?.classList.remove('typing');
+  currentBubble = null;
+  setState('idle');
+  return true;
 }
 
+function onOrbClick() {
+  if (state === 'listening') return stopListening();
+  if (!interrupt()) startListening();
+}
+
+// Hold to talk: record while the key is down, send when it is released.
+function holdStart() {
+  if (holding) return;
+  holding = true;
+  if (rec) { rec.hold = true; return; }
+  interrupt();
+  startListening(true);
+}
+function holdEnd() {
+  if (!holding) return;
+  holding = false;
+  const r = rec;
+  // A short tail, so the last syllable isn't cut off.
+  if (r?.hold) setTimeout(() => rec === r && stopListening(), 200);
+}
+api.onHoldHotkey(({ down, failed }) => {
+  if (down) return holdStart();
+  if (failed) { holding = false; if (rec) rec.hold = false; return; }
+  holdEnd();
+});
+
+// Inside Cortex's own window plain Space works too, unless you are typing or on a button.
+let spaceHeld = false;
+window.addEventListener('keydown', (e) => {
+  if (e.code !== 'Space' || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  if (!spaceHeld && (e.repeat || (e.target === ui.input ? ui.input.value : e.target.closest?.('button, select')))) return;
+  e.preventDefault();
+  if (!spaceHeld) { spaceHeld = true; holdStart(); }
+});
+const spaceUp = () => { if (spaceHeld) { spaceHeld = false; holdEnd(); } };
+window.addEventListener('keyup', (e) => e.code === 'Space' && spaceUp());
+window.addEventListener('blur', spaceUp);
+
 api.onTalkHotkey(() => onOrbClick());
-api.onPanelState((open) => {
+api.onPanelState(({ open, below }) => {
+  panelIsOpen = open;
+  if (open) untuck();
+  else if (state === 'idle') tuckSoon();
+  document.body.classList.toggle('below', open && below);
   ui.panel.classList.toggle('hidden', !open);
   if (open) setTimeout(() => ui.input.focus(), 50);
 });
@@ -432,6 +528,7 @@ api.onPanelState((open) => {
 // ---------- Panel controls ----------
 
 $('btn-close').addEventListener('click', () => api.setPanel(false));
+$('btn-quit').addEventListener('click', () => api.quit());
 $('btn-new').addEventListener('click', () => {
   stopAudio();
   api.newConversation();
@@ -522,7 +619,8 @@ api.onProjectChanged(showProjects);
   ui.speakBtn.textContent = speak ? '🔊' : '🔇';
   showBrains(await api.listBrains());
   showProjects(await api.listProjects());
-  $('hint-key').textContent = cfg.hotkeys.talk.replace('Control', 'Ctrl');
+  $('hint-key').textContent = cfg.hotkeys.hold.replace('Control', 'Ctrl');
+  tuckSoon(5000); // say hello first, then go away
   // Warm up the local speech model in the background so the first command is fast.
   if (cfg.stt.provider === 'local') getWorker().postMessage({ type: 'preload', model: cfg.stt.localModel });
 })();

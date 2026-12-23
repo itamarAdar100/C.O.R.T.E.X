@@ -74,15 +74,24 @@ export async function synthesize(cfg, text) {
 // Each sentence uses a Hebrew or English voice depending on its text.
 let edgeClient = null;
 let edgeVoice = '';
-async function edgeTts(cfg, text) {
+let edgeQueue = Promise.resolve();
+// The shared connection handles one sentence at a time: overlapping requests (or a
+// voice change mid-sentence) close it. So queue them, and retry once on a fresh connection.
+function edgeTts(cfg, text) {
+  const job = edgeQueue.then(() => edgeOnce(cfg, text).catch(() => edgeOnce(cfg, text)));
+  edgeQueue = job.catch(() => {});
+  return job;
+}
+
+async function edgeOnce(cfg, text) {
   const voice = isHebrew(text) ? cfg.tts.edgeVoiceHebrew : cfg.tts.edgeVoiceEnglish;
-  if (!edgeClient || edgeVoice !== voice) {
-    edgeClient?.close();
-    edgeClient = new MsEdgeTTS();
-    await edgeClient.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
-    edgeVoice = voice;
-  }
   try {
+    if (!edgeClient || edgeVoice !== voice) {
+      edgeClient?.close();
+      edgeClient = new MsEdgeTTS();
+      await edgeClient.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
+      edgeVoice = voice;
+    }
     const { audioStream } = edgeClient.toStream(escapeXml(text));
     const chunks = [];
     for await (const c of audioStream) chunks.push(c);
@@ -146,7 +155,8 @@ $voices = $s.GetInstalledVoices() | Where-Object { $_.Enabled } | ForEach-Object
 $v = $null
 if ($want) { $v = $voices | Where-Object { $_.Name -eq $want } | Select-Object -First 1 }
 if (-not $v) { $v = $voices | Where-Object { $_.Culture.Name -like '${culture}*' } | Select-Object -First 1 }
-if ($v) { $s.SelectVoice($v.Name) }
+if (-not $v) { [Console]::Error.Write('no ${hebrew ? 'Hebrew' : 'English'} Windows voice is installed (Settings > Time & language > Speech)'); exit 1 }
+$s.SelectVoice($v.Name)
 $s.SetOutputToWaveFile(${JSON.stringify(out)})
 $s.Speak([IO.File]::ReadAllText(${JSON.stringify(textFile)}, [Text.Encoding]::UTF8))
 $s.Dispose()

@@ -25,6 +25,16 @@ export function parseModelCommand(text) {
   return null;
 }
 
+// "quit Cortex" / "תסגור את עצמך" / "/quit". A bare "shut down" is left alone: it may mean the PC.
+export function parseQuit(text) {
+  const t = norm(text);
+  return /^\/?(?:quit|exit)$/.test(t)
+    || /^(?:please )?(?:quit|exit|close|stop|shut down|turn off) (?:cortex|yourself)$/.test(t)
+    || /^cortex (?:quit|exit|shut down|turn off|close yourself)$/.test(t)
+    || /^(?:קורטקס )?(?:תסגור|סגור|תכבה|כבה) את (?:עצמך|קורטקס)$/.test(t)
+    || /^(?:קורטקס )?(?:תיסגר|תסגר|היסגר|תיכבה)$/.test(t);
+}
+
 // Finds the model a free-text query refers to, or null.
 export function matchModel(query, models) {
   const q = norm(query);

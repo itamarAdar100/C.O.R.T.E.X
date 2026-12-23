@@ -15,6 +15,7 @@
         <button id="btn-speak" class="icon-btn" title="Read replies aloud">🔊</button>
         <button id="btn-new" class="icon-btn" title="New conversation">＋</button>
         <button id="btn-close" class="icon-btn" title="Hide panel">✕</button>
+        <button id="btn-quit" class="icon-btn quit" title="Quit Cortex completely">Quit</button>
       </div>
     </header>
     <div class="context-bar">
@@ -24,7 +25,7 @@
       <select id="model" class="ctx-select" title="Model (or say &quot;switch to qwen&quot; / type /model)"></select>
     </div>
     <div id="messages" class="messages">
-      <div class="hint">Click the orb or press <kbd id="hint-key">Ctrl+Alt+Space</kbd> and talk. Hebrew or English. Right-click the orb to show or hide this panel. Switch models by saying “switch to Qwen” / “תעבור לקלוד”, or type <kbd>/model</kbd>. Say “create a new project called …” / “צור פרויקט חדש בשם …” to start a project, and “remember that …” / “תזכור ש…” to save something to memory.</div>
+      <div class="hint">Click the orb or hold <kbd id="hint-key">Ctrl+Space</kbd> and talk. In this window you can hold <kbd>Space</kbd> alone while the text box is empty. Hebrew or English. Right-click the orb to show or hide this panel. Switch models by saying “switch to Qwen” / “תעבור לקלוד”, or type <kbd>/model</kbd>. Say “create a new project called …” / “צור פרויקט חדש בשם …” to start a project, and “remember that …” / “תזכור ש…” to save something to memory.</div>
     </div>
     <form id="composer" class="composer">
       <textarea id="input" rows="1" dir="auto" placeholder="Type to Cortex… / כתוב לקורטקס…"></textarea>

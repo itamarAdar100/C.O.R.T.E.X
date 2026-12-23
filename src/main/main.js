@@ -4,9 +4,10 @@ import { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, s
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, saveUiState, saveTopLevel } from './config.js';
-import { Brains, parseModelCommand } from './brains.js';
+import { Brains, parseModelCommand, parseQuit } from './brains.js';
 import { isHebrew } from './speechText.js';
 import { createComputerTools } from './computer.js';
+import { WinInput } from './winInput.js';
 import { MemoryStore, memoryTools } from './memory.js';
 import { ProjectManager, projectTools, parseProjectCommand, parseRemember } from './projects.js';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
@@ -26,6 +27,10 @@ let computer;
 let projects;
 let memory;
 let panelOpen = false;
+let panelBelow = false; // the orb is in the top half of the screen, so the panel hangs under it
+let orbHome = null; // where the orb was before the panel opened
+let keyWatch; // separate helper, so waiting for a key release never blocks screen control
+let holding = false;
 let turn = 0; // increments on every new request / interruption, so stale audio is dropped
 let ttsChain = Promise.resolve();
 let chunker = new SentenceChunker();
@@ -43,28 +48,35 @@ function sizes(open) {
   return open ? { width: Math.max(cfg.ui.panelWidth, o), height: cfg.ui.panelHeight + o } : { width: o, height: o };
 }
 
-// The orb sits at the bottom-right of the window; keep it fixed on screen when the panel opens.
+// The orb sits at the right of the window, below the panel or (near the top of the
+// screen) above it. Keep it fixed on screen when the panel opens and closes.
 function setPanel(open) {
-  if (!win) return;
-  const before = win.getBounds();
-  const anchorX = before.x + before.width;
-  const anchorY = before.y + before.height;
+  if (!win || open === panelOpen) return;
+  const b = win.getBounds();
+  const o = orbBox();
+  let orb = { x: b.x + b.width - o, y: panelOpen && !panelBelow ? b.y + b.height - o : b.y };
+  if (!open && orbHome && b.x === orbHome.winX && b.y === orbHome.winY) orb = orbHome.orb; // window wasn't moved
   const { width, height } = sizes(open);
-  const wa = screen.getDisplayNearestPoint({ x: anchorX - 10, y: anchorY - 10 }).workArea;
-  let x = anchorX - width;
-  let y = anchorY - height;
+  const wa = screen.getDisplayNearestPoint({ x: orb.x + o / 2, y: orb.y + o / 2 }).workArea;
+  if (open) panelBelow = orb.y + o / 2 < wa.y + wa.height / 2;
+  let x = orb.x + o - width;
+  let y = open && !panelBelow ? orb.y + o - height : orb.y;
   x = Math.max(wa.x, Math.min(x, wa.x + wa.width - width));
   y = Math.max(wa.y, Math.min(y, wa.y + wa.height - height));
   panelOpen = open;
   win.setBounds({ x, y, width, height });
-  win.webContents.send('panel:state', open);
+  if (open) {
+    const now = win.getBounds();
+    orbHome = { orb, winX: now.x, winY: now.y };
+  }
+  win.webContents.send('panel:state', { open, below: panelBelow });
   if (open) win.focus();
 }
 
 function createWindow() {
   const { width, height } = sizes(false);
   const wa = screen.getPrimaryDisplay().workArea;
-  const pos = cfg.ui.position || { x: wa.x + wa.width - width - 24, y: wa.y + wa.height - height - 24 };
+  const pos = (cfg.ui.startAt === 'remember' && cfg.ui.position) || { x: Math.round(wa.x + (wa.width - width) / 2), y: wa.y };
 
   win = new BrowserWindow({
     width,
@@ -104,10 +116,29 @@ function createWindow() {
   if (process.argv.includes('--dev')) win.webContents.openDevTools({ mode: 'detach' });
 }
 
+// Hold to talk: Windows only reports the press of a global shortcut, so watch for the release.
+async function onHoldHotkey() {
+  if (holding) return; // key repeat
+  holding = true;
+  send('hotkey:hold', { down: true });
+  try {
+    await keyWatch.waitUp(cfg.hotkeys.hold, cfg.listening.maxMs);
+    send('hotkey:hold', { down: false });
+  } catch (err) {
+    console.warn('[hotkeys] cannot see the key release:', err.message);
+    send('hotkey:hold', { down: false, failed: true }); // stop on silence instead
+  } finally {
+    holding = false;
+  }
+}
+
+// "Start with Windows" in the tray menu.
+function loginItem() {
+  return { path: process.execPath, args: [`"${APP_DIR}"`] };
+}
+
 function toggleVisible() {
-  if (!win) return;
-  if (win.isVisible()) win.hide();
-  else win.showInactive();
+  send('ui:toggleVisible');
 }
 
 // ---------- Tray ----------
@@ -125,6 +156,12 @@ function createTray() {
     { label: 'Open settings folder', click: () => shell.openPath(app.getPath('userData')) },
     { label: 'Open projects folder', click: () => shell.openPath(cfg.projects.root) },
     { label: 'Open memory file', click: () => shell.openPath(path.join(app.getPath('userData'), 'memory')) },
+    {
+      label: 'Start with Windows',
+      type: 'checkbox',
+      checked: app.getLoginItemSettings(loginItem()).openAtLogin,
+      click: (item) => app.setLoginItemSettings({ ...loginItem(), openAtLogin: item.checked }),
+    },
     { type: 'separator' },
     { label: 'Quit Cortex', click: () => app.quit() },
   ]);
@@ -204,14 +241,17 @@ function registerIpc() {
   ipcMain.handle('config:get', () => ({
     stt: { provider: cfg.stt.provider, localModel: cfg.stt.localModel },
     listening: cfg.listening,
-    ui: { orbSize: cfg.ui.orbSize, speakReplies: cfg.ui.speakReplies },
+    ui: { orbSize: cfg.ui.orbSize, speakReplies: cfg.ui.speakReplies, hideWhenIdle: cfg.ui.hideWhenIdle },
     hotkeys: cfg.hotkeys,
     tts: { provider: cfg.tts.provider },
   }));
 
   ipcMain.handle('stt:transcribe', async (_e, { data, mime }) => transcribe(cfg, Buffer.from(data), mime));
 
+  ipcMain.on('app:quit', () => app.quit());
+
   ipcMain.on('agent:send', async (_e, text) => {
+    if (parseQuit(text)) return app.quit();
     interrupt();
     const myTurn = turn;
     const live = () => myTurn === turn;
@@ -346,7 +386,23 @@ function registerIpc() {
     const b = win.getBounds();
     saveUiState(cfg, { position: { x: b.x, y: b.y } });
   });
-  ipcMain.on('ui:hide', () => win.hide());
+  // Glides the orb to the top edge of its screen, before it slides out of view.
+  ipcMain.handle('ui:goToTop', async () => {
+    const from = win.getBounds();
+    const top = screen.getDisplayMatching(from).workArea.y;
+    const steps = Math.min(24, Math.ceil(Math.abs(from.y - top) / 8));
+    let expected = from.y;
+    for (let i = 1; i <= steps; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+      const b = win.getBounds();
+      if (panelOpen || Math.abs(b.y - expected) > 2) return; // opened or dragged meanwhile
+      const t = i / steps;
+      expected = Math.round(from.y + (top - from.y) * t * t * (3 - 2 * t));
+      win.setBounds({ ...b, y: expected });
+    }
+  });
+  // While hidden, clicks go through to whatever is underneath.
+  ipcMain.on('ui:tucked', (_e, on) => win.setIgnoreMouseEvents(!!on));
 }
 
 // ---------- Startup ----------
@@ -388,7 +444,11 @@ app.whenReady().then(() => {
   createWindow();
   createTray();
 
+  keyWatch = new WinInput();
+  if (process.platform === 'win32') keyWatch.warmUp().catch((err) => console.warn('[hotkeys]', err.message));
+
   const keys = [
+    [cfg.hotkeys.hold, onHoldHotkey],
     [cfg.hotkeys.talk, () => send('hotkey:talk')],
     [cfg.hotkeys.togglePanel, () => setPanel(!panelOpen)],
     [cfg.hotkeys.toggleVisible, toggleVisible],
@@ -398,9 +458,10 @@ app.whenReady().then(() => {
   }
 });
 
-app.on('second-instance', () => win?.showInactive());
+app.on('second-instance', () => send('ui:toggleVisible', { show: true }));
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   computer?.dispose();
+  keyWatch?.dispose();
 });
 app.on('window-all-closed', () => app.quit());
