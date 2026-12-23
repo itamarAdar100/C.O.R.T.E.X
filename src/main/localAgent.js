@@ -157,7 +157,8 @@ export class LocalAgent {
         const res = await fetch(`${this.baseUrl}/api/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: this.model, messages, stream: true, ...(useTools ? { tools: this.#toolDefs() } : {}) }),
+          // Ollama's default 4096-token window overflows after a few turns with the memory prompt and tools.
+          body: JSON.stringify({ model: this.model, messages, stream: true, options: { num_ctx: 16384 }, ...(useTools ? { tools: this.#toolDefs() } : {}) }),
           signal: abort.signal,
         });
         if (!res.ok) throw new Error(`Ollama error ${res.status}: ${(await res.text()).slice(0, 300)}`);
