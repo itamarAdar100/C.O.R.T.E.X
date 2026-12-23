@@ -12,7 +12,12 @@ const ENGLISH_LEAD = 8;
 // So between 0 and ENGLISH_LEAD we are unsure: transcribe both ways and keep the transcript
 // the model finds more likely. English must win by FIT_MARGIN (a Hebrew "כן" lost by only 0.22).
 const FIT_MARGIN = 0.3;
-const MAX_IDS = 440; // Whisper's decoder takes at most 448 positions.
+const MAX_IDS = 440;
+// Told to write Hebrew, Whisper still writes English speech in English letters ("Open my downloads folder.").
+// On a real voice this was clearer than the scores, which were only 0.1 to 0.3 apart.
+const HEBREW_LETTERS = /[\u05d0-\u05ea]/;
+const LATIN_LETTERS = /[a-z]/i;
+const writtenInEnglish = (text) => LATIN_LETTERS.test(text) && !HEBREW_LETTERS.test(text); // Whisper's decoder takes at most 448 positions.
 
 function promptIds(gen, lang) {
   return [gen.decoder_start_token_id, gen.lang_to_id[`<|${lang}|>`], gen.task_to_id.transcribe, gen.no_timestamps_token_id];
@@ -77,7 +82,7 @@ export async function transcribeLocal({ load, ready, audio, stt, Tensor }) {
         const fitEn = await fit(general, input_features, 'en', enText, Tensor);
         const fitOther = await fit(general, input_features, other.lang, otherText, Tensor);
         Object.assign(info, { fitEn: +fitEn.toFixed(2), fitOther: +fitOther.toFixed(2), enText, otherText });
-        if (fitEn - fitOther > FIT_MARGIN) return { text: enText, language: 'en', info };
+        if (fitEn - fitOther > FIT_MARGIN || (other.lang === 'he' && writtenInEnglish(otherText))) return { text: enText, language: 'en', info };
       }
     }
   }
@@ -88,5 +93,7 @@ export async function transcribeLocal({ load, ready, audio, stt, Tensor }) {
     if (asr === general) load(stt.localModelHebrew).catch((err) => console.warn('[stt] Hebrew model not loaded:', err));
   }
   const out = await asr(audio, { ...opts, language });
-  return { text: (out.text || '').trim(), language, info };
+  const text = (out.text || '').trim();
+  if (language === 'he' && writtenInEnglish(text)) language = 'en';
+  return { text, language, info };
 }

@@ -13,7 +13,7 @@ class FakeTensor {
 function fakeAsr(name, scores = {}, fits = {}) {
   const lang_to_id = { '<|en|>': 1, '<|he|>': 2, '<|ar|>': 3 };
   const V = 8, TEXT = 5;
-  const asr = async (_audio, opts) => { asr.calls.push(opts); return { text: ` ${name}-${opts.language} ` }; };
+  const asr = async (_audio, opts) => { asr.calls.push(opts); return { text: ` ${name}-${opts.language}${opts.language === 'he' ? ' ש' : ''} ` }; };
   asr.calls = [];
   asr.processor = async () => ({ input_features: {} });
   asr.tokenizer = { encode: () => [TEXT, TEXT] };
@@ -47,7 +47,7 @@ async function run(scores, { hebrewReady = true, fits } = {}) {
 
 test('Hebrew goes to the Hebrew model, told that it is Hebrew', async () => {
   const { out, hebrew } = await run({ he: 5, en: 1 });
-  assert.deepEqual(out, { text: 'hebrew-he', language: 'he' });
+  assert.deepEqual(out, { text: 'hebrew-he ש', language: 'he' });
   assert.equal(hebrew.calls[0].language, 'he');
 });
 
@@ -67,7 +67,7 @@ test('unclear Hebrew is not taken for English', async () => {
 
 test('the general model does Hebrew until the Hebrew model is ready', async () => {
   const { out, general, loads } = await run({ he: 5, en: 1 }, { hebrewReady: false });
-  assert.deepEqual(out, { text: 'general-he', language: 'he' });
+  assert.deepEqual(out, { text: 'general-he ש', language: 'he' });
   assert.equal(general.calls[0].language, 'he');
   assert.ok(loads.includes(stt.localModelHebrew));
 });
@@ -81,7 +81,7 @@ test('short accented English is checked both ways and kept as English', async ()
 
 test('a short Hebrew word that fits both ways about equally stays Hebrew', async () => {
   const { out } = await run({ he: 5, en: 8.8 }, { fits: { en: 3, he: 2.9 } });
-  assert.deepEqual(out, { text: 'hebrew-he', language: 'he' });
+  assert.deepEqual(out, { text: 'hebrew-he ש', language: 'he' });
 });
 
 test('clear English and clear Hebrew are not checked twice', async () => {
@@ -94,4 +94,13 @@ test('the log says why a language was picked', async () => {
   assert.equal(info.lead, 4);
   assert.equal(info.other, 'he');
   assert.ok(info.fitEn > info.fitOther);
+});
+
+test('English written in English letters even when told Hebrew is English', async () => {
+  const general = fakeAsr('general', { he: 5, en: 11 }, { en: 3, he: 2.9 });
+  const asr = async (_a, opts) => { asr.calls.push(opts); return { text: opts.language === 'he' ? ' Open my downloads folder. ' : ' Open my downloads folder. ' }; };
+  Object.assign(asr, general, { calls: [] });
+  const out = await transcribeLocal({ load: async () => asr, ready: () => null, audio: new Float32Array(16000), stt: { ...stt, localModelHebrew: '' }, Tensor: FakeTensor });
+  assert.equal(out.language, 'en');
+  assert.equal(out.text, 'Open my downloads folder.');
 });
