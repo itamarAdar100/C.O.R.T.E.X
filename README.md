@@ -43,9 +43,9 @@ Even if `ANTHROPIC_API_KEY` is set on your PC, Cortex ignores it by default, so 
    irm https://claude.ai/install.ps1 | iex
    claude        # then type /login and pick your Claude account
    ```
-3. **Get Cortex and install it:**
+3. **Get Cortex and install it** (needs [Git](https://git-scm.com/download/win)):
    ```powershell
-   git clone https://github.com/<you>/cortex.git
+   git clone https://github.com/itamarAdar100/C.O.R.T.E.X.git cortex
    cd cortex
    npm install
    ```
