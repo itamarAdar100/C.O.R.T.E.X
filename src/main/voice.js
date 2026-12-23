@@ -57,7 +57,8 @@ export async function transcribe(cfg, audioBuffer, mimeType = 'audio/webm') {
 
 export async function synthesize(cfg, text) {
   const provider = cfg.tts.provider;
-  if (!text || provider === 'none') return null;
+  // Nothing to say in "..." or "—": the Edge voice returns no audio for it, which looked like a failure.
+  if (!text || provider === 'none' || !/[\p{L}\p{N}]/u.test(text)) return null;
   if (provider === 'elevenlabs') return elevenLabsTts(cfg, text);
   if (provider === 'openai') return openAiTts(cfg, text);
   if (provider === 'windows') return windowsTts(cfg, text);
@@ -77,8 +78,31 @@ let edgeVoice = '';
 let edgeQueue = Promise.resolve();
 // The shared connection handles one sentence at a time: overlapping requests (or a
 // voice change mid-sentence) close it. So queue them, and retry once on a fresh connection.
+// The service drops about 1 sentence in 40, sometimes twice in a row, and with no Hebrew
+// Windows voice that left a reply unspoken. So try 3 times, and give up on a stuck attempt.
+const EDGE_TRIES = 3;
+const edgeTimeoutMs = (text) => 15000 + 80 * text.length; // a 1200-letter sentence took 71 s
+async function edgeWithRetry(cfg, text) {
+  for (let i = 1; ; i++) {
+    try {
+      return await withTimeout(edgeOnce(cfg, text), edgeTimeoutMs(text));
+    } catch (err) {
+      edgeClient?.close();
+      edgeClient = null;
+      if (i >= EDGE_TRIES) throw err;
+      await new Promise((r) => setTimeout(r, 400 * i));
+    }
+  }
+}
+
+function withTimeout(promise, ms) {
+  let t;
+  return Promise.race([promise, new Promise((_, rej) => { t = setTimeout(() => rej(new Error('Edge voice timed out')), ms); })])
+    .finally(() => clearTimeout(t));
+}
+
 function edgeTts(cfg, text) {
-  const job = edgeQueue.then(() => edgeOnce(cfg, text).catch(() => edgeOnce(cfg, text)));
+  const job = edgeQueue.then(() => edgeWithRetry(cfg, text));
   edgeQueue = job.catch(() => {});
   return job;
 }
