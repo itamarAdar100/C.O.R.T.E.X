@@ -9,6 +9,7 @@ const on = (channel) => (fn) => {
 
 contextBridge.exposeInMainWorld('cortex', {
   getConfig: () => ipcRenderer.invoke('config:get'),
+  sttLog: (entry) => ipcRenderer.send('stt:log', entry),
   transcribe: (data, mime) => ipcRenderer.invoke('stt:transcribe', { data, mime }),
   send: (text) => ipcRenderer.send('agent:send', text),
   stop: () => ipcRenderer.send('agent:stop'),

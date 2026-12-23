@@ -60,12 +60,14 @@ export async function transcribeLocal({ load, ready, audio, stt, Tensor }) {
   const general = await load(stt.localModel);
   const opts = { task: 'transcribe', chunk_length_s: 30, return_timestamps: false };
   let language = stt.languages[0];
+  const info = {}; // what decided the language, for the speech log
   if (stt.languages.length > 1) {
     const { input_features } = await general.processor(audio.subarray(0, 30 * 16000));
     const known = await languageScores(general, input_features, stt.languages, Tensor);
     const en = known.find((k) => k.lang === 'en');
     const other = known.find((k) => k.lang !== 'en');
     language = known[0].lang;
+    if (en && other) Object.assign(info, { lead: +(en.score - other.score).toFixed(1), other: other.lang });
     if (en && other && language === 'en' && en.score - other.score < ENGLISH_LEAD) {
       language = other.lang;
       if (en.score - other.score >= 0) {
@@ -74,7 +76,8 @@ export async function transcribeLocal({ load, ready, audio, stt, Tensor }) {
         const otherText = ((await general(audio, { ...opts, language: other.lang, max_new_tokens: 120 })).text || '').trim();
         const fitEn = await fit(general, input_features, 'en', enText, Tensor);
         const fitOther = await fit(general, input_features, other.lang, otherText, Tensor);
-        if (fitEn - fitOther > FIT_MARGIN) return { text: enText, language: 'en' };
+        Object.assign(info, { fitEn: +fitEn.toFixed(2), fitOther: +fitOther.toFixed(2), enText, otherText });
+        if (fitEn - fitOther > FIT_MARGIN) return { text: enText, language: 'en', info };
       }
     }
   }
@@ -85,5 +88,5 @@ export async function transcribeLocal({ load, ready, audio, stt, Tensor }) {
     if (asr === general) load(stt.localModelHebrew).catch((err) => console.warn('[stt] Hebrew model not loaded:', err));
   }
   const out = await asr(audio, { ...opts, language });
-  return { text: (out.text || '').trim(), language };
+  return { text: (out.text || '').trim(), language, info };
 }

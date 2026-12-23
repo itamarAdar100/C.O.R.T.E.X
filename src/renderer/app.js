@@ -466,7 +466,10 @@ function getWorker() {
     if (!job) return;
     workerJobs.delete(m.id);
     if (m.type === 'error') job.reject(new Error(m.message));
-    else job.resolve(m.text);
+    else {
+      api.sttLog?.({ language: m.language, text: m.text, ...m.info });
+      job.resolve(m.text);
+    }
   };
   return worker;
 }
