@@ -18,7 +18,7 @@ How to reply:
 - For risky or irreversible actions (deleting files, sending messages, buying things), say what you are
   about to do; the user will be asked to approve. control_computer asks by itself.
 - You have Claude Code's tools (files, terminal, web) plus the mcp__cortex__* tools to see and control the screen,
-  and sub-agents you can delegate to with the Agent tool.
+  and your own agents, which you manage with use_agent. Prefer them to the built-in sub-agents.
 - You have long-term memory (memory_save / memory_search / memory_forget). Save lasting facts about the user and
   their projects without being asked. Each project has its own memory; never save passwords or secrets.
 - The user organises work into projects (project_create / project_open / project_list). When they start something
@@ -32,17 +32,26 @@ export function claudeEnv(cfg) {
   env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
   env.MCP_TOOL_TIMEOUT = '3600000'; // a job on the screen, or waiting for your OK, can take longer than the usual minute
   if (!cfg.claude.useApiKey) delete env.ANTHROPIC_API_KEY;
+  for (const name of Object.keys(env)) if (/^CUSTOM_\w+_API_KEY$/i.test(name)) delete env[name]; // only modelBridge.js needs these
   return env;
 }
 
 // Tools that ask for approval themselves.
-export const ASKS_ITSELF = new Set(['mcp__cortex__control_computer']);
+export const ASKS_ITSELF = new Set(['mcp__cortex__control_computer', 'mcp__cortex__use_agent']);
+
+// What Claude Code gets on a model that isn't Claude: its own web search and helpers only work on Claude.
+export const PLAIN_TOOLS = ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell', 'TaskOutput', 'TaskStop', 'WebFetch'];
+export const isClaude = (m) => m.type === 'claude' || m.service === 'anthropic';
 
 export class CortexAgent {
   // getContext() -> { cwd, prompt, project, chat }: the current project's folder, the memory/project text for the
-  // instructions, its id, and the conversation to continue. Without a chat (a job handed over) it keeps its own, per project.
-  constructor(cfg, { cortexServer, askApproval, getContext }) {
+  // instructions, its id, and the conversation to continue. Without a chat (an agent) it keeps its own, one per project.
+  // sessionOptions(): only for the agents Cortex manages (agents.js), instead of Cortex's own instructions, model and tools.
+  // bridge: runs Claude Code on models that need it (modelBridge.js).
+  constructor(cfg, { cortexServer, askApproval, getContext, sessionOptions, bridge }) {
+    this.bridge = bridge;
     this.cfg = cfg;
+    this.sessionOptions = sessionOptions;
     this.cortexServer = cortexServer;
     this.askApproval = askApproval;
     this.getContext = getContext || (() => ({ cwd: cfg.claude.workspace, prompt: '' }));
@@ -113,56 +122,71 @@ export class CortexAgent {
     return null;
   }
 
-  // Runs one task to completion and returns Claude's final text (used when an
-  // open-source model hands a job to Claude Code).
-  runTask(task, signal) {
-    return new Promise((resolve, reject) => {
-      signal?.addEventListener('abort', () => this.stop());
-      this.send(task, {
-        onDone: (r) => resolve(r.text || '(no answer)'),
-        onError: reject,
+  // Runs one task to completion and returns the last thing Claude wrote (used for the agents Cortex manages).
+  async runTask(task, signal, onTool) {
+    const stop = () => this.stop();
+    signal?.addEventListener('abort', stop);
+    try {
+      return await new Promise((resolve, reject) => {
+        this.send(task, { onTool, onDone: (r) => resolve(r.last || r.text || '(no answer)'), onError: reject });
       });
-    });
+    } finally {
+      signal?.removeEventListener('abort', stop);
+    }
   }
 
-  // Sends one user message. Handlers: onText(delta), onTool({name, input}), onDone({text, aborted}), onError(err).
+  // Sends one user message. Handlers: onText(delta), onTool({name, input}), onDone({text, last, aborted}), onError(err).
   // Each call gets its own handlers, so a stopped request can never leak into the next one.
   async send(text, h = {}) {
     if (this.busy) this.stop();
     const abort = new AbortController();
     this.abort = abort;
     const c = this.cfg.claude;
-    const ctx = this.getContext();
+    const own = this.sessionOptions?.();
+    const ctx = { ...this.getContext() };
+    if (own?.cwd) ctx.cwd = own.cwd;
     let full = '';
+    let last = ''; // Claude's final answer, without what it wrote on the way
     let sawDelta = false;
     const chat = this.#chat(ctx); // stays this one, even if a tool opens another project meanwhile
-    const resume = chat.claude;
-    const earlier = resume ? '' : recap(chat, 'claude');
+    const who = own?.other?.id || 'claude';
+    const resume = chat.sessions[who];
+    const earlier = resume ? '' : recap(chat, who);
     const notes = chat.notes.splice(0);
     const before = (earlier && `[${earlier}]\n`) + notes.map((n) => `[Meanwhile, without you: ${n}]\n`).join('');
 
     try {
+      // A model of your own or a local one: { type: 'custom' | 'ollama', … }.
+      const other = own?.other && await this.bridge.open(own.other);
+      if (abort.signal.aborted) return h.onDone?.({ text: '', aborted: true });
+      const foreign = !!own?.other && !isClaude(own.other);
+      const instructions = `${own?.append || VOICE_PROMPT}\n${ctx.prompt}`;
+      const tools = foreign ? (own.tools || PLAIN_TOOLS).filter((t) => PLAIN_TOOLS.includes(t)) : own?.tools;
       const q = query({
         prompt: before + text,
         options: {
           abortController: abort,
           cwd: ctx.cwd,
-          model: this.model || c.model,
-          effort: c.effort,
-          resume: resume || undefined,
+          model: other?.model || own?.model || this.model || c.model,
+          ...(foreign ? {} : { effort: own?.effort || c.effort }),
+          resume,
           includePartialMessages: true,
           permissionMode: 'default',
           canUseTool: (name, input, opts) => this.#canUseTool(chat, name, input, opts),
-          systemPrompt: { type: 'preset', preset: 'claude_code', append: `${VOICE_PROMPT}\n${ctx.prompt}` },
+          // Claude Code's own instructions are long and written for Claude.
+          systemPrompt: foreign
+            ? `${instructions}\nYou work on ${process.platform === 'win32' ? 'Windows' : process.platform} with real tools for files and commands. Your working folder is ${ctx.cwd}. Use absolute paths, and read a file before you change it.`
+            : { type: 'preset', preset: 'claude_code', append: instructions },
           settingSources: ['user', 'project'],
-          mcpServers: { cortex: this.cortexServer, ...c.mcpServers },
-          agents: c.agents,
-          env: claudeEnv(this.cfg),
+          mcpServers: { cortex: own?.cortexServer || this.cortexServer, ...(own?.connections === false ? {} : c.mcpServers) },
+          ...(own?.connections === false ? { strictMcpConfig: true } : {}), // also none from the user's or the folder's own settings
+          ...(tools ? { tools } : { agents: c.agents }),
+          env: { ...claudeEnv(this.cfg), ...other?.env },
         },
       });
 
       for await (const msg of q) {
-        if (msg.session_id && !msg.is_error) chat.claude = msg.session_id;
+        if (msg.session_id && !msg.is_error) chat.sessions[who] = msg.session_id;
 
         if (msg.type === 'stream_event' && msg.parent_tool_use_id === null) {
           const ev = msg.event;
@@ -192,14 +216,15 @@ export class CortexAgent {
             const why = msg.errors?.join('; ') || msg.subtype;
             throw new Error(`Claude stopped: ${why}`);
           }
+          last = msg.result || '';
         }
       }
-      h.onDone?.({ text: full });
+      h.onDone?.({ text: full, last });
     } catch (err) {
       if (abort.signal.aborted) h.onDone?.({ text: full, aborted: true });
       // Claude Code deletes old sessions after a while. Go on in a new one.
       else if (resume && /No conversation found/i.test(err.message)) {
-        chat.claude = null;
+        delete chat.sessions[who];
         chat.notes.unshift(...notes);
         return this.send(text, h);
       } else h.onError?.(err);

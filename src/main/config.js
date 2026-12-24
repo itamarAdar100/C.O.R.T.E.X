@@ -69,7 +69,20 @@ export const DEFAULTS = {
     idleMs: 30000, // end the conversation (and close the microphone) after this much quiet
   },
   // Free local models. Install from https://ollama.com, then e.g. "ollama pull qwen3:8b".
-  ollama: { baseUrl: 'http://localhost:11434' },
+  // agentContext: how many tokens an agent that runs on a local model can keep in mind. Less needs less graphics memory.
+  ollama: { baseUrl: 'http://localhost:11434', agentContext: 32768 },
+  // Models you added in Settings > Models: { id, label, type: 'custom', model, service, url }. Their keys are in .env.
+  customModels: [],
+
+  // The agents Cortex hands work to (Settings > Agents). Cortex picks one by its name and description, and sets it up
+  // from its notes. Coder is Claude Code itself.
+  agents: [{
+    id: 'coder',
+    name: 'Coder',
+    description: 'Claude Code. Writes, changes, fixes, runs and explains code; builds apps, websites and scripts; works with git, files and the terminal.',
+    notes: '',
+    model: '', // '' = Cortex picks; or the id of a model
+  }],
 
   // Projects: each is a folder that is a full Claude Code project. Empty root = Documents\Cortex Projects.
   project: null, // the open project's id (remembered)
@@ -94,7 +107,7 @@ export const DEFAULTS = {
   },
 
   claude: {
-    model: 'claude-opus-5-6', // does the jobs that local models hand over; `models` sets the ones you talk to
+    model: 'claude-opus-5-6', // runs your agents and reads their notes; `models` sets the ones you talk to
     effort: 'medium', // 'low' answers faster, 'high' thinks harder
     // false = always use your Claude subscription (the login from Claude Code), even if
     // ANTHROPIC_API_KEY is set. true = allow a paid API key.
@@ -186,6 +199,8 @@ export function loadConfig({ userDataDir, appDir, documentsDir }) {
     gemini: process.env.GEMINI_API_KEY || '',
   };
 
+  for (const m of cfg.customModels) cfg.keys[m.id] = process.env[`${m.id.toUpperCase()}_API_KEY`] || '';
+
   cfg.sttChoice = cfg.stt.provider;
   cfg.envPath = path.join(userDataDir, '.env');
   resolveStt(cfg);
@@ -224,14 +239,15 @@ export function saveTopLevel(cfg, patch) {
   Object.assign(cfg, patch);
 }
 
-// Keys live in .env in the user data folder, never in config.json. value '' removes the key.
+// Keys live in .env in the user data folder, never in config.json. value '' removes the key, null its whole line.
 export function saveKey(cfg, name, value) {
   const line = `${name.toUpperCase()}_API_KEY=${value}`;
   const old = fs.existsSync(cfg.envPath) ? fs.readFileSync(cfg.envPath, 'utf8').split(/\r?\n/) : [];
   const kept = old.filter((l) => !new RegExp(`^\\s*(?:export\\s+)?${name}_API_KEY\\s*=`, 'i').test(l));
   while (kept.length && !kept.at(-1).trim()) kept.pop();
   fs.mkdirSync(path.dirname(cfg.envPath), { recursive: true });
-  fs.writeFileSync(cfg.envPath, [...kept, line, ''].join('\n'), { mode: 0o600 });
-  cfg.keys[name] = value;
+  fs.writeFileSync(cfg.envPath, [...kept, ...(value === null ? [] : [line]), ''].join('\n'), { mode: 0o600 });
+  if (value === null) delete cfg.keys[name];
+  else cfg.keys[name] = value;
   resolveStt(cfg);
 }

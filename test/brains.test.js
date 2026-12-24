@@ -83,7 +83,6 @@ test('local agent streams text, calls a tool and finishes', async () => {
     model: 'qwen3:8b',
     computerTools: [{ name: 'open', description: 'open', inputSchema: { target: z.string() }, handler: async ({ target }) => { opened.push(target); return { content: [{ type: 'text', text: 'ok' }] }; } }],
     askApproval: async () => 'allow',
-    delegate: async () => 'delegated',
   });
   let text = '';
   await new Promise((resolve, reject) => agent.send('open notepad', { onText: (d) => { text += d; }, onDone: resolve, onError: reject }));

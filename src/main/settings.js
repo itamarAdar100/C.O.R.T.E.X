@@ -3,6 +3,8 @@
 import path from 'node:path';
 import { saveKey, saveSection, saveTopLevel, resolveStt } from './config.js';
 import { synthesize } from './voice.js';
+import { LIMITS } from './agents.js';
+import { SERVICES, checkAddress, detectService } from './modelBridge.js';
 
 const bool = (v) => typeof v === 'boolean';
 const oneOf = (...list) => (v) => list.includes(v);
@@ -70,7 +72,7 @@ export async function checkKey(name, key, liveModel, fetchImpl = fetch) {
 }
 
 export class SettingsWindow {
-  // app: { electron: { BrowserWindow, ipcMain, shell }, cfg, appDir, dataDir, brains, projects, chats, showChat, memory, pilot, openProject,
+  // app: { electron: { BrowserWindow, ipcMain, shell }, cfg, appDir, dataDir, brains, projects, chats, showChat, memory, pilot, team, bridge, openProject,
   //   interrupt, setBrain, startsWithWindows, bounds(): the screen to open on, onOpen, onChange }
   constructor(app) {
     this.app = app;
@@ -119,6 +121,11 @@ export class SettingsWindow {
     win.loadFile(path.join(this.app.appDir, 'src', 'renderer', 'settings.html'), { hash: typeof section === 'string' ? section : '' });
   }
 
+  // An agent was changed, or Cortex finished reading its notes.
+  agentsChanged() {
+    this.win?.webContents.send('settings:agents', this.app.team.state());
+  }
+
   minimize() {
     this.win?.minimize();
   }
@@ -138,12 +145,16 @@ export class SettingsWindow {
       models: brains.all
         // Local models that are not on this computer can't be switched to. Without Ollama running nobody knows.
         .filter((m) => m.type !== 'ollama' || !brains.installed.length || brains.isInstalled(m) || m.id === brains.active.id)
-        .map((m) => ({ id: m.id, label: m.label, type: m.type, model: m.model, on: m.id === brains.active.id || !hidden.has(m.id) })),
+        .map((m) => ({ id: m.id, label: m.label, type: m.type, model: m.model, service: m.type === 'custom' ? SERVICES[m.service]?.label || new URL(m.url).host : '', on: m.id === brains.active.id || !hidden.has(m.id) })),
       keys: { gemini: !!cfg.keys.gemini, groq: !!cfg.keys.groq },
       instructions: cfg.instructions,
       maxInstructions: MAX_INSTRUCTIONS,
       project: projects.active?.id || null,
       projects: projects.list().map(({ id, name, description }) => ({ id, name, description })),
+      agentModels: brains.forAgents.map(({ id, label, type }) => ({ id, label, type })),
+      services: Object.entries(SERVICES).map(([id, { label }]) => [id, label]),
+      agents: this.app.team.state(),
+      agentLimits: LIMITS,
       memory: { global: memory.read('global'), project: projects.active ? memory.read('project') : [] },
       startsWithWindows: startsWithWindows.get(),
       hotkeys: cfg.hotkeys,
@@ -181,6 +192,42 @@ export class SettingsWindow {
       if (on) hidden.delete(id);
       else hidden.add(id);
       saveTopLevel(cfg, { hiddenModels: [...hidden] });
+      onChange();
+    },
+
+    // service: '' = work it out; 'other' = the address in url. Returns { ask } when the service has to be picked.
+    addModel: async ({ name, key, service, url }) => {
+      const { cfg, brains, bridge, onChange } = this.app;
+      const model = String(name || '').trim().replace(/^models\//, '');
+      const k = String(key || '').trim();
+      if (!/^[\w./:@+-]{1,120}$/.test(model)) throw new Error('Type the model’s exact name, as its service writes it, for example gpt-5-mini.');
+      if (k && !/^[\w.\-:+/=~]{8,400}$/.test(k)) throw new Error('This does not look like a key. Copy only the key itself, without spaces.');
+      const m = { id: `custom_${Date.now().toString(36)}`, label: model, type: 'custom', model };
+      let here = false;
+      if (service === 'other') ({ url: m.url, here } = checkAddress(String(url || '')));
+      else {
+        m.service = service || detectService(model, k);
+        if (k && !m.service) return { ask: true };
+        if (m.service && !Object.hasOwn(SERVICES, m.service)) throw new Error('Unknown service.');
+      }
+      if (!k && !here) throw new Error('Paste the API key.');
+      if (brains.all.some((x) => x.type === 'custom' && x.model === model && x.service === m.service && x.url === m.url)) throw new Error('You already added this model. Remove it first to change its key.');
+      const check = await bridge.check(m, k);
+      if (check.ok === false) throw new Error(check.message);
+      if (k) saveKey(cfg, m.id, k);
+      saveTopLevel(cfg, { customModels: [...cfg.customModels, m] });
+      brains.all.push(m);
+      onChange();
+      return { message: check.message };
+    },
+    removeModel: (id) => {
+      const { cfg, brains, team, onChange } = this.app;
+      if (!cfg.customModels.some((m) => m.id === id)) throw new Error('This model is gone.');
+      if (id === brains.active.id) throw new Error('Switch to another model before removing this one.');
+      brains.forget(id);
+      team.forgetModel(id);
+      saveTopLevel(cfg, { customModels: cfg.customModels.filter((m) => m.id !== id), hiddenModels: cfg.hiddenModels.filter((x) => x !== id) });
+      saveKey(cfg, id, null);
       onChange();
     },
 
@@ -290,6 +337,11 @@ export class SettingsWindow {
       await electron.shell.trashItem(p.dir);
       chats.forget(p);
     },
+
+    createAgent: (fields) => this.app.team.save(null, fields),
+    updateAgent: (id, patch) => { this.app.team.save(id, patch); },
+    readAgentNotes: (id) => this.app.team.setUp(id),
+    removeAgent: (id) => { this.app.team.remove(id); },
 
     addMemory: (fact) => { this.app.memory.save(String(fact), 'global'); },
     removeMemory: (scope, line) => { this.app.memory.remove(line, scope === 'project' ? 'project' : 'global'); },

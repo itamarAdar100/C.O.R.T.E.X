@@ -31,13 +31,13 @@ function setup(over = {}) {
   const agent = new LiveAgent(cfg, {
     model: 'gemini-4-live',
     tools: [
+      { name: 'use_agent', description: 'agents', inputSchema: { agent: z.string(), task: z.string() }, handler: over.useAgent || (async ({ agent: a, task }) => ({ content: [{ type: 'text', text: `${a} did: ${task}` }] })) },
       { name: 'memory_save', description: 'save', inputSchema: { fact: z.string(), scope: z.enum(['global', 'project']).optional() }, handler: async ({ fact }) => ({ content: [{ type: 'text', text: `saved ${fact}` }] }) },
       { name: 'open', description: 'open', inputSchema: { target: z.string() }, handler: async () => ({ content: [{ type: 'text', text: 'opened' }] }) },
       { name: 'click', description: 'click', inputSchema: { x: z.number() }, handler: async () => assert.fail('screen tools belong to Claude') },
     ],
     askApproval: async () => 'deny',
     getContext: () => ({ prompt: 'MEMORY BLOCK' }),
-    delegate: async (task) => `did: ${task}`,
     switchModel: async () => 'ok',
     emit: (e) => events.push(e),
     WebSocketImpl: FakeSocket,
@@ -74,7 +74,7 @@ test('setup asks for audio plus both transcripts, and audio waits for setupCompl
   assert.deepEqual(s.generationConfig.responseModalities, ['AUDIO']);
   assert.deepEqual([s.inputAudioTranscription, s.outputAudioTranscription], [{}, {}]);
   assert.match(s.systemInstruction.parts[0].text, /MEMORY BLOCK/);
-  assert.deepEqual(s.tools[0].functionDeclarations.map((f) => f.name), ['memory_save', 'open', 'claude_code', 'switch_model']);
+  assert.deepEqual(s.tools[0].functionDeclarations.map((f) => f.name), ['use_agent', 'memory_save', 'open', 'switch_model']);
   ws.recv({ setupComplete: {} });
   assert.equal(ws.sent[1].realtimeInput.audio.mimeType, 'audio/pcm;rate=16000');
   assert.equal(ws.sent[1].realtimeInput.audio.data, 'AQACAA==');
@@ -115,28 +115,28 @@ test('talking over Gemini moves the new words to the next turn', () => {
   ]);
 });
 
-test('hands work to Claude Code and shows its full answer', async () => {
+test('hands work to an agent and shows its full answer', async () => {
   const { agent, events } = setup();
   agent.start();
   await tick();
   const ws = FakeSocket.all[0];
   ws.recv({ setupComplete: {} });
-  ws.recv({ toolCall: { functionCalls: [{ id: 'a', name: 'claude_code', args: { task: 'fix it' } }, { id: 'b', name: 'open', args: { target: 'notepad' } }] } });
+  ws.recv({ toolCall: { functionCalls: [{ id: 'a', name: 'use_agent', args: { agent: 'Coder', task: 'fix it' } }, { id: 'b', name: 'open', args: { target: 'notepad' } }] } });
   await tick(5);
   const res = Object.fromEntries(ws.sent.slice(1).map((m) => [m.toolResponse.functionResponses[0].id, m.toolResponse.functionResponses[0].response]));
-  assert.deepEqual(res, { a: { result: 'did: fix it' }, b: { result: 'The user declined this action.' } });
-  assert.equal(events.find((e) => e.type === 'claude').text, 'did: fix it');
+  assert.deepEqual(res, { a: { result: 'Coder did: fix it' }, b: { result: 'The user declined this action.' } });
+  assert.deepEqual(events.find((e) => e.type === 'report'), { type: 'report', agent: 'Coder', text: 'Coder did: fix it' });
   agent.stop();
 });
 
 test('ending the conversation cancels running work', async () => {
   let signal;
-  const { agent } = setup({ deps: { delegate: (_t, s) => { signal = s; return new Promise(() => {}); } } });
+  const { agent } = setup({ useAgent: (_args, extra) => { signal = extra.signal; return new Promise(() => {}); } });
   agent.start();
   await tick();
   const ws = FakeSocket.all[0];
   ws.recv({ setupComplete: {} });
-  ws.recv({ toolCall: { functionCalls: [{ id: 'a', name: 'claude_code', args: { task: 'x' } }] } });
+  ws.recv({ toolCall: { functionCalls: [{ id: 'a', name: 'use_agent', args: { agent: 'Coder', task: 'x' } }] } });
   await tick();
   agent.stop();
   assert.ok(signal.aborted);

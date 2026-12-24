@@ -256,7 +256,7 @@ export function projectTools(projects, onSwitch) {
         const file = projects.filePath(p, name);
         if (!file) return ok(`There is no such file. The project's files: ${projects.files(p).join(', ') || 'none'}.`);
         const data = fs.readFileSync(file);
-        if (data.subarray(0, 8000).includes(0) || /\.pdf$/i.test(name)) return ok(`This is not a text file. Hand the job to Claude Code, with its path: ${file}`);
+        if (data.subarray(0, 8000).includes(0) || /\.pdf$/i.test(name)) return ok(`This is not a text file. Give the job to an agent that can read files, with its path: ${file}`);
         const text = data.toString('utf8');
         const end = from + MAX_READ;
         return ok(text.slice(from, end) + (end < text.length ? `\n(…there is more: call again with from: ${end})` : '') || '(empty)');
@@ -297,4 +297,11 @@ export function parseRemember(text) {
   const t = text.trim();
   const m = /^(?:please\s+)?remember\s+(?:that\s+)?(.+)$/i.exec(t) || /^(?:בבקשה\s+)?(?:תזכור|זכור|תזכרי)\s+(?:ש|כי\s+)?(.+)$/.exec(t);
   return m ? m[1].trim() : null;
+}
+
+// "remember everywhere that …" / "תזכור בכל מקום ש…": for all of Cortex, not just the open project.
+export function splitEverywhere(fact) {
+  const m = /^(?:everywhere|in (?:all|every) projects?)(?:,?\s+not (?:only|just) (?:in )?this project)?[\s:,]+(?:that\s+)?(.+)$/i.exec(fact)
+    || /^(?:בכל מקום|בכל הפרויקטים)(?:,?\s+לא רק בפרויקט הזה)?[\s:,]+(?:ש(?=\S)|כי\s+)?(.+)$/.exec(fact);
+  return m ? { fact: m[1].trim(), everywhere: true } : { fact, everywhere: false };
 }

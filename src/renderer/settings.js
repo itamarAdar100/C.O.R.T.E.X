@@ -6,6 +6,7 @@ let S = null; // what is set now (state() in src/main/settings.js)
 let section = 'models';
 let insTarget = 'all';
 let projectId = null; // the project shown; 'new' = the form for a new one
+let agentId = null; // the same for agents
 
 // ---------- Small helpers ----------
 
@@ -151,10 +152,56 @@ function modelRow(m) {
   const needsKey = m.type === 'live' && !S.keys.gemini;
   return h('div.item', {},
     h('input.check', { type: 'checkbox', id, k: id, checked: m.on, disabled: active, onchange: (e) => apply('model', m.id, e.target.checked) }),
-    h('label.text', { htmlFor: id }, h('div.name', {}, m.label), m.model !== m.label && h('div.note', {}, m.model)),
+    h('label.text', { htmlFor: id }, h('div.name', {}, m.label), (m.service || m.model !== m.label) && h('div.note', {}, m.service || m.model)),
     needsKey && h('span.tag.warn', {}, 'Needs a key'),
     active && h('span.tag', {}, 'In use'),
+    m.type === 'custom' && h('button.btn.danger', { k: `rm-${m.id}`, 'aria-label': `Remove ${m.label}`, onclick: (e) => askRemoveModel(e.target, m) }, 'Remove'),
     !active && !needsKey && h('button.btn', { k: `use-${m.id}`, 'aria-label': `Use ${m.label}`, onclick: () => apply('use', m.id) }, 'Use'));
+}
+
+function askRemoveModel(button, m) {
+  const item = button.closest('.item');
+  if (item.nextSibling?.classList?.contains('confirm')) return;
+  const users = S.agents.filter((a) => a.choice === m.id).map((a) => a.name);
+  item.after(confirmBar(`Remove ${m.label} and its key?${users.length ? ` Cortex will pick a model for ${users.join(', ')} instead.` : ''}`, 'Remove', () => apply('removeModel', m.id), render));
+}
+
+// Adding a model by its name and key. The service is asked for only when they don't tell.
+function addModel() {
+  const name = h('input', { type: 'text', id: 'cm-name', maxLength: 120, placeholder: 'For example gpt-5-mini', autocomplete: 'off', spellcheck: false });
+  const key = h('input', { type: 'password', id: 'cm-key', placeholder: 'Paste the key here', autocomplete: 'off', spellcheck: false });
+  const url = h('input', { type: 'text', id: 'cm-url', placeholder: 'https://api.example.com/v1', autocomplete: 'off', spellcheck: false });
+  const address = h('div.more', { hidden: true }, h('label.field-label', { htmlFor: url.id }, 'Its address (it has to offer an OpenAI-compatible API)'), url);
+  const services = [['', 'Work it out from the name and key'], ...S.services, ['other', 'Another service…']];
+  const service = h('select.ctx-select.select', { id: 'cm-service', onchange: () => { address.hidden = services[service.selectedIndex][0] !== 'other'; } }, services.map(([, label]) => h('option', {}, label)));
+  const message = h('p.msg-line', { role: 'status' });
+  const say = (text, bad) => {
+    message.textContent = text;
+    message.classList.toggle('bad', bad);
+  };
+  const button = h('button.btn.main', { type: 'submit' }, 'Add model');
+  const submit = async (e) => {
+    e.preventDefault();
+    button.disabled = true;
+    say('Trying the model…', false);
+    try {
+      const r = await call('addModel', { name: name.value, key: key.value, service: services[service.selectedIndex][0], url: url.value });
+      if (!r.ask) {
+        render();
+        return toast(r.message);
+      }
+      say('Which service is this key from? Pick it above.', true);
+      service.focus();
+    } catch (err) {
+      say(err.message, true);
+    }
+    button.disabled = false;
+    return undefined;
+  };
+  return h('form.detail', { onsubmit: submit },
+    labelled('Model name', name), labelled('API key', key), labelled('Service', service), address, message,
+    h('div.line', {}, button),
+    h('p.help', {}, 'The key stays on this PC. Its service may charge you for what you use.'));
 }
 
 const PAGES = {
@@ -166,7 +213,7 @@ const PAGES = {
       return [
         head('Models', 'Check the models you want to switch between. They appear in the panel’s model list and when you say “switch to …”.'),
         h('h2', {}, 'Claude and Gemini'),
-        h('div.list', {}, S.models.filter((m) => m.type !== 'ollama').flatMap((m) => [
+        h('div.list', {}, S.models.filter((m) => m.type !== 'ollama' && m.type !== 'custom').flatMap((m) => [
           modelRow(m),
           m.type === 'live' && keyBox('div.sub', 'gemini', {
             title: 'Gemini API key',
@@ -174,6 +221,9 @@ const PAGES = {
             note: 'It opens in your browser. On the free tier, Google may use your conversations to improve its products.',
           }),
         ])),
+        h('h2', {}, 'Your own models'),
+        S.models.some((m) => m.type === 'custom') && h('div.list.add', {}, S.models.filter((m) => m.type === 'custom').map(modelRow)),
+        addModel(),
         h('h2', {}, 'On this computer'),
         h('div.list', {}, local.length ? local.map(modelRow) : h('div.empty', {}, 'No local models found.')),
         h('p.help', {}, S.ollama ? 'These run in Ollama, free and private. ' : 'Ollama is not running, so this list may be incomplete. ',
@@ -232,6 +282,26 @@ const PAGES = {
             S.projects.map((p) => h('button.pick', { k: `p-${p.id}`, 'aria-current': p.id === projectId, onclick: () => go(p.id) },
               h('span', { dir: 'auto' }, p.name), p.id === S.project && h('span.tag', {}, 'Open')))),
           projectId === 'new' ? newProject() : projectDetail(S.projects.find((p) => p.id === projectId))),
+      ];
+    },
+  },
+
+  agents: {
+    label: 'Agents',
+    wide: true,
+    icon: '<circle cx="10" cy="5.2" r="2.2"/><circle cx="4.6" cy="14.6" r="2.2"/><circle cx="15.4" cy="14.6" r="2.2"/><path d="M9 7.2 5.7 12.7M11 7.2l3.3 5.5"/>',
+    draw() {
+      if (agentId !== 'new' && !S.agents.some((a) => a.id === agentId)) agentId = S.agents[0].id;
+      const go = async (id) => { await flush(); agentId = id; render(); };
+      return [
+        head('Agents', 'Helpers that Cortex manages. It knows all of their names and descriptions, and gives each task to the one that suits it, without being told.'),
+        h('div.split', {},
+          h('div.picks', {},
+            h('button.btn', { k: 'new', onclick: () => go('new') }, 'New agent'),
+            S.agents.map((a) => h('button.pick', { k: `a-${a.id}`, 'aria-current': a.id === agentId, onclick: () => go(a.id) },
+              h('span', { dir: 'auto' }, a.name), a.fixed && h('span.tag', {}, 'Default')))),
+          agentId === 'new' ? newAgent() : agentDetail(S.agents.find((a) => a.id === agentId))),
+        h('p.help', {}, 'Agents on a Claude model use your Claude subscription. Add other models in Models. Agents ask before changing files or running commands, unless you turned that off in Computer control.'),
       ];
     },
   },
@@ -355,6 +425,104 @@ const PAGES = {
   },
 };
 
+const NOTES_LABEL = 'Notes. Cortex reads them and sets the agent up to match.';
+
+function agentFields(a) {
+  const limit = S.agentLimits;
+  return {
+    name: h('input', { type: 'text', id: 'a-name', dir: 'auto', maxLength: limit.name, value: a?.name || '' }),
+    description: h('textarea.big', { id: 'a-about', dir: 'auto', rows: 2, maxLength: limit.description, value: a?.description || '',
+      placeholder: 'What is it for? Cortex picks agents by this.' }),
+    notes: h('textarea.big', { id: 'a-notes', dir: 'auto', rows: 9, maxLength: limit.notes, value: a?.notes || '',
+      placeholder: 'How should it work? For example: only read files, never change them. Work in Documents\\Invoices. Always answer with a table.' }),
+  };
+}
+
+// '' = Cortex picks.
+function agentModel(value, onchange) {
+  const kind = { claude: '', ollama: ' (on this PC)', custom: ' (your own)' };
+  const options = [['', 'Cortex picks'], ...S.agentModels.map((m) => [m.id, m.label + kind[m.type]])];
+  if (value && !options.some(([id]) => id === value)) options.push([value, `${value} (not available)`]);
+  return h('select.ctx-select.select', { id: 'a-model', onchange: (e) => onchange?.(options[e.target.selectedIndex][0]) },
+    options.map(([id, label]) => h('option', { value: id, selected: id === value }, label)));
+}
+
+const labelled = (label, el) => [h('label.field-label', { htmlFor: el.id }, label), el];
+
+function newAgent() {
+  const f = agentFields();
+  const model = agentModel('');
+  const message = h('p.msg-line.bad', { role: 'status' });
+  const submit = async (e) => {
+    e.preventDefault();
+    try {
+      agentId = await call('createAgent', { name: f.name.value, description: f.description.value, notes: f.notes.value, model: model.value });
+      render();
+      toast('Agent created');
+    } catch (err) {
+      message.textContent = err.message;
+    }
+  };
+  return h('form.detail', { onsubmit: submit },
+    labelled('Name', f.name), labelled('Description', f.description), labelled('Model', model), labelled(NOTES_LABEL, f.notes), message,
+    h('div.line', {}, h('button.btn.main', { type: 'submit' }, 'Create agent')));
+}
+
+const ABILITY_NAMES = {
+  read_files: 'read files', write_files: 'change files', commands: 'run commands', web: 'use the web', screen: 'use the screen', connections: 'use your connected services',
+};
+
+// How Cortex set the agent up. Drawn again by itself when that changes.
+function agentSetup(a) {
+  const box = (...children) => h('div.setup', { id: 'a-setup', role: 'status' }, ...children);
+  if (a.status === 'reading') return box(h('p', {}, 'Cortex is reading the notes…'));
+  if (a.status === 'failed') {
+    return box(h('p', {}, `Cortex couldn’t read the notes: ${a.error}`),
+      h('p.help', {}, 'Until it can, the agent gets your notes word for word. ',
+        h('button.btn.link', { type: 'button', onclick: () => call('readAgentNotes', a.id).catch(() => {}) }, 'Try again')));
+  }
+  const all = a.abilities.length === Object.keys(ABILITY_NAMES).length;
+  const can = a.abilities.map((x) => ABILITY_NAMES[x]);
+  return box(
+    h('p', { dir: 'auto' }, a.summary || 'Claude Code with all of its tools.'),
+    a.problems.map((p) => h('p.warn', { dir: 'auto' }, p)),
+    h('p.help', {}, `${a.model ? `${a.model}${a.effort && `, ${a.effort} thinking`}. ` : ''}${all ? 'Can use everything Cortex can.' : `Can ${can.join(', ') || 'only write answers'}.`}`,
+      a.folder && ' Works in ', a.folder && h('bdi', {}, a.folder), a.folder && '.'));
+}
+
+function agentDetail(a) {
+  const f = agentFields(a);
+  for (const [key, el] of Object.entries(f)) autosave(el, (v) => call('updateAgent', a.id, { [key]: v }));
+  const model = agentModel(a.choice, async (v) => {
+    try {
+      await call('updateAgent', a.id, { model: v });
+      toast('Saved');
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+  const askDelete = (e) => {
+    const button = e.target;
+    button.disabled = true;
+    const remove = () => { unsaved.clear(); agentId = null; return apply('removeAgent', a.id); };
+    const bar = confirmBar(`Delete the agent “${a.name}”?`, 'Delete', remove, () => { bar.remove(); button.disabled = false; });
+    box.append(bar);
+    bar.scrollIntoView({ block: 'nearest' });
+  };
+  const box = h('div.detail', {},
+    labelled('Name', f.name), labelled('Description', f.description), labelled('Model', model), labelled(NOTES_LABEL, f.notes),
+    h('div.field-label', {}, 'How it is set up'), agentSetup(a),
+    !a.fixed && h('div.line', {}, h('span.spacer'), h('button.btn.danger', { onclick: askDelete }, 'Delete')));
+  return box;
+}
+
+api.onAgents((agents) => {
+  if (!S) return;
+  S.agents = agents;
+  const a = section === 'agents' && agents.find((x) => x.id === agentId);
+  if (a) $('a-setup')?.replaceWith(agentSetup(a));
+});
+
 function newProject() {
   const name = h('input', { type: 'text', id: 'np-name', dir: 'auto', maxLength: 80, required: true });
   const about = h('textarea.big', { id: 'np-about', dir: 'auto', rows: 4, placeholder: 'What is it about, and what is the goal?' });
@@ -451,7 +619,7 @@ function render() {
   $('nav').replaceChildren(...Object.entries(PAGES).map(([id, p]) =>
     h('button', { k: `nav-${id}`, 'aria-current': id === section && 'page', onclick: () => show(id) }, icon(p.icon), p.label)));
   page.classList.toggle('wide', !!PAGES[section].wide);
-  page.replaceChildren(...PAGES[section].draw().flat());
+  page.replaceChildren(...PAGES[section].draw().flat().filter(Boolean));
   page.scrollTop = top;
   if (focus) document.querySelector(`[data-k="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
 }

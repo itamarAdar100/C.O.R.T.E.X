@@ -14,8 +14,8 @@ export function newChat(project = null, saved = {}) {
     id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
     title: '',
     updated: '',
-    messages: [], // { user, assistant, by }; by: 'claude', 'live', or a local model's id
-    claude: null, // Claude Code's session id
+    messages: [], // { user, assistant, by }; by: 'claude', 'live', 'screen', or the id of another model
+    sessions: {}, // Claude Code's session ids: 'claude', or the id of another model that runs in it
     ...saved,
     project,
     local: new Map(), // local model -> its history
@@ -35,7 +35,7 @@ export function localHistory(chat, id) {
 }
 
 // For a model whose own record of the conversation is gone. Only what was said to that same
-// model: a talk with a local model must not reach an online one.
+// model: a talk with a local model must not reach an online one, nor one service another.
 export function recap(chat, by) {
   const said = chat.messages.filter((m) => m.by === by).slice(-12);
   if (!said.length) return '';
@@ -54,8 +54,8 @@ export class ChatStore {
 
   #read(p, id) {
     try {
-      const { title, updated, messages, claude } = JSON.parse(fs.readFileSync(path.join(this.#dir(p), `${id}.json`), 'utf8'));
-      return Array.isArray(messages) ? newChat(p, { id, title, updated, messages, claude }) : null;
+      const { title, updated, messages, sessions } = JSON.parse(fs.readFileSync(path.join(this.#dir(p), `${id}.json`), 'utf8'));
+      return Array.isArray(messages) ? newChat(p, { id, title, updated, messages, sessions: sessions || {} }) : null;
     } catch {
       return null; // damaged or deleted
     }
@@ -116,8 +116,8 @@ export class ChatStore {
       fs.mkdirSync(this.#dir(p), { recursive: true });
       // Private talk: stays out of the project's git history.
       fs.writeFileSync(path.join(this.#dir(p), '.gitignore'), '*\n');
-      const { id, title, updated, messages, claude } = chat;
-      fs.writeFileSync(file, JSON.stringify({ id, title, updated, messages, claude }, null, 1));
+      const { id, title, updated, messages, sessions } = chat;
+      fs.writeFileSync(file, JSON.stringify({ id, title, updated, messages, sessions }, null, 1));
     } catch (err) {
       console.warn('[chats] not saved:', err.message);
     }
