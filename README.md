@@ -14,11 +14,12 @@
   - notes, a decisions log, and a git repo
 
   Open a project and Cortex works inside it. You can also open the same folder in Claude Code, and it picks up the same instructions and memory.
-- **Switch brains: Claude or free open-source models.** Say *"switch to Qwen"* / *"תעבור לקלוד"*, type `/model gemma`, or pick one in the panel. Open-source models run free on your PC through [Ollama](https://ollama.com). They can control the screen, and they hand big jobs to Claude Code through a `claude_code` tool.
-- **Optional second voice mode: Gemini 4 Live.** Say *"switch to Gemini"* / *"תעבור לג'מיני"* or pick it in the panel. Gemini hears, thinks and talks by itself, so conversation is faster and you can talk over it. Everything you and it say is written live in the panel. It hands files, code and screen work to Claude Code, and Claude's full answer shows in the panel. Claude stays the default.
+- **Switch brains: Claude or free open-source models.** Say *"switch to Qwen"* / *"תעבור לקלוד"*, type `/model gemma`, or pick one in the panel. Open-source models run free on your PC through [Ollama](https://ollama.com). They can control the screen, and they hand big jobs to your agents, which run on Claude Code.
+- **Agents that Cortex manages.** In Settings > Agents, give an agent a name, a description and notes, in Hebrew or English. Cortex reads the notes and sets the agent up: its instructions, model, folder, and what it may touch. It knows every agent's name and description, and hands each task to the one that suits it, without being told. **Coder** is there from the start: it is Claude Code itself, and Cortex writes its prompts.
+- **Optional second voice mode: Gemini 4 Live.** Say *"switch to Gemini"* / *"תעבור לג'מיני"* or pick it in the panel. Gemini hears, thinks and talks by itself, so conversation is faster and you can talk over it. Everything you and it say is written live in the panel. It hands files, code and other big jobs to your agents, and their full answer shows in the panel. Claude stays the default.
 - **Voice in, voice out, Hebrew and English.** It answers in the language you spoke, and each sentence is read aloud as soon as Claude writes it.
 - **Text when you want it.** Right-click the orb (or press `Ctrl+Alt+T`) to open a panel with the live transcript and a typing box. Close it and you're back to the dot.
-- **Settings on a full screen.** Pick which models you can switch to, write instructions for all of them or for one, manage projects and memory, and set the voice, computer control and keys. Open it with the sliders button in the panel, the tray menu, `/settings`, or *"open Cortex settings"* / *"תפתח את ההגדרות של קורטקס"*.
+- **Settings on a full screen.** Pick which models you can switch to, write instructions for all of them or for one, manage agents, projects and memory, and set the voice, computer control and keys. Open it with the sliders button in the panel, the tray menu, `/settings`, or *"open Cortex settings"* / *"תפתח את ההגדרות של קורטקס"*.
 - **Claude Code inside.** It runs on the Claude Agent SDK, so it gets the same tools as Claude Code: files, terminal, web search and fetch, MCP servers and sub-agents.
 - **Controls the computer, fast.** Ask for anything on the screen. The orb turns orange, and an orange cursor of its own clicks, types (Hebrew too), scrolls, drags and opens apps, while your mouse stays where you left it. A separate quick Claude session (Sonnet 5.6) does it, whichever model you talk to. Plain commands such as *"click Save"* / *"תגלול למטה"* start right away.
 - **Press Esc twice to stop it.** If you click something yourself meanwhile, it looks at the screen again before going on.
@@ -89,10 +90,11 @@ Things to try: *"What's on my screen?"*, *"פתח את ספוטיפיי"*, *"Sum
 The settings screen covers what most people change, and its changes take effect at once. Everything is stored in `%APPDATA%\cortex\config.json` (tray menu > **Open settings folder**), where you can also change the rest; restart Cortex after editing it by hand. Only put the keys you want to change there. All options, with comments, are in [`src/main/config.js`](src/main/config.js), and [`config.example.json`](config.example.json) shows a sample.
 
 - **Connect MCP servers:** add them under `claude.mcpServers`, in the same shape as Claude Code's `.mcp.json`. MCP servers you already set up in Claude Code (user settings) load too.
-- **Sub-agents:** define them under `claude.agents`. One example agent, `researcher`, is included.
+- **Agents:** stored under `agents`, with the setup Cortex made from the notes. Agents use `claude.model` and `claude.effort` unless their notes say otherwise. They follow the same approval settings as Cortex.
+- **Claude Code sub-agents:** define them under `claude.agents`. One example agent, `researcher`, is included.
 - **Models list:** `models` holds the brains with their spoken nicknames (`aliases`), and `brain` is the active one. Any model installed in Ollama shows up automatically, and local models that are not installed are left out. `hiddenModels` lists the ones you unchecked in Settings.
 - **Your instructions:** `instructions.all` goes to every model, `instructions.models` adds more for one model.
-- **Claude models:** Opus 5.6 (default), Sonnet 5.6 and Haiku 5.5 are in `models`; say *"switch to Sonnet"* / *"תעבור להייקו"*. They share one conversation. `claude.effort: "low"` answers faster. `claude.model` is the one that does jobs handed over by local models.
+- **Claude models:** Opus 5.6 (default), Sonnet 5.6 and Haiku 5.5 are in `models`; say *"switch to Sonnet"* / *"תעבור להייקו"*. They share one conversation. `claude.effort: "low"` answers faster. `claude.model` is the one your agents run on.
 - **Gemini 4 Live:** `live.voice`, `live.thinkingLevel` (empty is fastest), `live.googleSearch`, and `live.idleMs` (how much quiet ends the conversation).
 - **Automatic memory:** `memory.auto: false` turns it off (then only you and the active model save things). `memory.model` is the small Claude model that reviews conversations with Claude and Gemini, on your Claude subscription. Conversations with a local model are reviewed by that same local model, so they stay on your PC.
 - **Controlling the computer** (`control`): `model` (`claude-sonnet-5-6`; `claude-opus-5-6` for hard jobs), `effort`, `cursorSpeed` (`fast` / `balanced` / `calm`), `shotWidth`, and `approval`: `"task"` asks before each job, `"risky"` starts at once and asks only before sending, buying or deleting.
@@ -110,7 +112,7 @@ The settings screen covers what most people change, and its changes take effect 
                                                        └► text panel (optional)
 ```
 
-I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech model. A speech-to-speech model has its own brain, and Cortex's whole point is that Claude (with Claude Code's tools) does the thinking. The pipeline also has free Hebrew-capable parts at every step, and each step can be swapped on its own. Gemini 4 Live is the opt-in exception: it talks for itself and hands the real work to Claude Code.
+I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech model. A speech-to-speech model has its own brain, and Cortex's whole point is that Claude (with Claude Code's tools) does the thinking. The pipeline also has free Hebrew-capable parts at every step, and each step can be swapped on its own. Gemini 4 Live is the opt-in exception: it talks for itself and hands the real work to agents that run on Claude Code.
 
 | File | Role |
 |---|---|
@@ -120,9 +122,10 @@ I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech
 | `src/main/memory.js` | Long-term memory (global + per project) and its tools |
 | `src/main/memoryKeeper.js` | Automatic memory: reviews each conversation in the background and saves lasting facts |
 | `src/main/projects.js` | Project folders (full Claude Code projects), commands and tools |
+| `src/main/agents.js` | The agents Cortex manages: reads their notes, tells every brain about them, runs their jobs (`use_agent`) |
 | `src/main/brains.js` | Model list, switching, and "switch to …" command parsing (English and Hebrew) |
-| `src/main/localAgent.js` | Open-source brain: Ollama chat with tools, plus a `claude_code` hand-off tool |
-| `src/main/liveAgent.js` | Gemini 4 Live brain: realtime connection, live transcript, tools, `claude_code` hand-off |
+| `src/main/localAgent.js` | Open-source brain: Ollama chat with Cortex's tools |
+| `src/main/liveAgent.js` | Gemini 4 Live brain: realtime connection, live transcript, tools |
 | `src/main/computer.js` | Screen tools for the models you talk to: `control_computer`, `screenshot`, `open` |
 | `src/main/controlAgent.js` | The fast pilot: a small Claude session that drives the screen, many steps per answer |
 | `src/main/control.js` | Runs the steps, moves the orange cursor, waits for the screen to settle, Esc twice to stop |
@@ -151,6 +154,7 @@ npm run check   # syntax check of the main process
 - The free Edge voices use an unofficial Microsoft endpoint. If it stops working, Cortex falls back to the built-in Windows voices. For Hebrew there, install the Hebrew speech pack (Settings > Time & language > Speech).
 - The two local speech models download once, on first start (about 1.6 GB each), and use about that much graphics memory each. Until the Hebrew one is ready, the general one handles Hebrew. On PCs without a decent GPU, use Groq or `whisper-small`.
 - **Claude Projects on claude.ai:** I couldn't find a public API for creating claude.ai Projects, so Cortex can't make one there automatically. Cortex projects are Claude Code projects instead: the same idea (instructions, memory, files), on your PC, for free.
+- Agents always run on Claude. They start only when Cortex gives them a task, not on a schedule. Local models without tool support (such as Gemma 3) can't use them.
 - Small open-source models are much weaker than Claude, especially in Hebrew and with screen control. Each brain keeps its own conversation history.
 - Gemini 4 Live's Hebrew is unproven, and it does not share a conversation history with Claude (long-term memory is shared).
 - There's no wake word yet. Use the hotkey or click the orb.

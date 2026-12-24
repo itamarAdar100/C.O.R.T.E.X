@@ -71,6 +71,15 @@ export const DEFAULTS = {
   // Free local models. Install from https://ollama.com, then e.g. "ollama pull qwen3:8b".
   ollama: { baseUrl: 'http://localhost:11434' },
 
+  // The agents Cortex hands work to (Settings > Agents). Cortex picks one by its name and description, and sets it up
+  // from its notes. Coder is Claude Code itself.
+  agents: [{
+    id: 'coder',
+    name: 'Coder',
+    description: 'Claude Code. Writes, changes, fixes, runs and explains code; builds apps, websites and scripts; works with git, files and the terminal.',
+    notes: '',
+  }],
+
   // Projects: each is a folder that is a full Claude Code project. Empty root = Documents\Cortex Projects.
   project: null, // the open project's id (remembered)
   projects: { root: '' },
@@ -94,7 +103,7 @@ export const DEFAULTS = {
   },
 
   claude: {
-    model: 'claude-opus-5-6', // does the jobs that local models hand over; `models` sets the ones you talk to
+    model: 'claude-opus-5-6', // runs your agents and reads their notes; `models` sets the ones you talk to
     effort: 'medium', // 'low' answers faster, 'high' thinks harder
     // false = always use your Claude subscription (the login from Claude Code), even if
     // ANTHROPIC_API_KEY is set. true = allow a paid API key.

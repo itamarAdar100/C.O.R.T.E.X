@@ -1,6 +1,6 @@
 // Open-source brain: any model running in Ollama on your PC (free, local).
-// It gets Cortex's screen tools, and a `claude_code` tool to hand bigger jobs
-// to Claude Code (which uses your Claude subscription).
+// It gets Cortex's tools, and hands bigger jobs to the agents with use_agent
+// (they run on Claude Code, with your Claude subscription).
 import { z } from 'zod';
 import { VOICE_PROMPT, ASKS_ITSELF } from './agent.js';
 
@@ -19,14 +19,12 @@ export async function listOllamaModels(baseUrl) {
 
 export class LocalAgent {
   // computerTools: SDK tool definitions ({name, description, inputSchema, handler}).
-  // delegate: async (task, signal) => final text from Claude Code.
-  constructor(cfg, { model, computerTools, askApproval, delegate, getContext }) {
+  constructor(cfg, { model, computerTools, askApproval, getContext }) {
     this.cfg = cfg;
     this.getContext = getContext || (() => ({ cwd: cfg.claude.workspace, prompt: '' }));
     this.model = model;
     this.computerTools = computerTools;
     this.askApproval = askApproval;
-    this.delegate = delegate;
     this.history = [];
     this.abort = null;
     this.caps = null;
@@ -67,33 +65,14 @@ export class LocalAgent {
   }
 
   #toolDefs() {
-    const defs = this.computerTools.map((t) => ({
+    return this.computerTools.map((t) => ({
       type: 'function',
       function: { name: t.name, description: t.description, parameters: z.toJSONSchema(z.object(t.inputSchema)) },
     }));
-    defs.push({
-      type: 'function',
-      function: {
-        name: 'claude_code',
-        description:
-          'Hands a task to Claude Code, a much stronger agent that can read and write files, run terminal commands, ' +
-          'browse the web and write code. Use it for anything complex. Returns its final answer.',
-        parameters: {
-          type: 'object',
-          properties: { task: { type: 'string', description: 'The full task, with all the details it needs.' } },
-          required: ['task'],
-        },
-      },
-    });
-    return defs;
   }
 
   async #runTool(name, args, signal, h) {
-    h.onTool?.({ name: name === 'claude_code' ? 'claude_code' : `mcp__cortex__${name}`, input: args });
-    if (name === 'claude_code') {
-      // Claude Code works in the current project folder and sees the same memory.
-      return { text: await this.delegate(String(args.task || ''), signal) };
-    }
+    h.onTool?.({ name: `mcp__cortex__${name}`, input: args });
     const tool = this.computerTools.find((t) => t.name === name);
     if (!tool) return { text: `Unknown tool ${name}` };
 
@@ -151,7 +130,9 @@ export class LocalAgent {
       for (let step = 0; step < MAX_STEPS; step++) {
         const messages = [
           { role: 'system', content: `${VOICE_PROMPT}\n${this.getContext().prompt}\nYou are running on the local open-source model "${this.model}".` +
-            (useTools ? ' Use the claude_code tool for complex tasks.' : ' You have no tools in this mode.') },
+            (useTools ? ' You do not have Claude Code\'s own tools; use_agent reaches them.'
+              : ' This model can\'t use tools, so you can do nothing on the PC and can\'t reach your agents. When the user gives you such a task, say so and ' +
+                'suggest switching to Claude, or to a local model that supports tools.') },
           ...this.history,
         ];
         const res = await fetch(`${this.baseUrl}/api/chat`, {
@@ -216,7 +197,7 @@ export class LocalAgent {
         if (shots.length) {
           this.history.push(vision
             ? { role: 'user', content: 'Here is the screenshot you just took.', images: shots.slice(-1) }
-            : { role: 'user', content: 'You took a screenshot, but this model cannot see images. Use the claude_code tool for tasks that need to see the screen.' });
+            : { role: 'user', content: 'You took a screenshot, but this model cannot see images. Give tasks that need to see the screen to an agent with use_agent.' });
         }
       }
       h.onDone?.({ text: full });

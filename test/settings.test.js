@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { loadConfig, DEFAULTS } from '../src/main/config.js';
 import { Brains, matchModel } from '../src/main/brains.js';
+import { AgentTeam } from '../src/main/agents.js';
 import { SettingsWindow, checkKey, instructionsBlock, parseSettingsCommand } from '../src/main/settings.js';
 
 const FAKE_KEY = 'test-key-not-real-0123456789';
@@ -19,6 +20,7 @@ function setup() {
     electron: { ipcMain: { handle() {} } },
     cfg,
     brains,
+    team: new AgentTeam(cfg),
     projects: { active: null, list: () => [] },
     memory: { read: () => [] },
     startsWithWindows: { get: () => false },

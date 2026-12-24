@@ -6,6 +6,7 @@ let S = null; // what is set now (state() in src/main/settings.js)
 let section = 'models';
 let insTarget = 'all';
 let projectId = null; // the project shown; 'new' = the form for a new one
+let agentId = null; // the same for agents
 
 // ---------- Small helpers ----------
 
@@ -236,6 +237,26 @@ const PAGES = {
     },
   },
 
+  agents: {
+    label: 'Agents',
+    wide: true,
+    icon: '<circle cx="10" cy="5.2" r="2.2"/><circle cx="4.6" cy="14.6" r="2.2"/><circle cx="15.4" cy="14.6" r="2.2"/><path d="M9 7.2 5.7 12.7M11 7.2l3.3 5.5"/>',
+    draw() {
+      if (agentId !== 'new' && !S.agents.some((a) => a.id === agentId)) agentId = S.agents[0].id;
+      const go = async (id) => { await flush(); agentId = id; render(); };
+      return [
+        head('Agents', 'Helpers that Cortex manages. It knows all of their names and descriptions, and gives each task to the one that suits it, without being told.'),
+        h('div.split', {},
+          h('div.picks', {},
+            h('button.btn', { k: 'new', onclick: () => go('new') }, 'New agent'),
+            S.agents.map((a) => h('button.pick', { k: `a-${a.id}`, 'aria-current': a.id === agentId, onclick: () => go(a.id) },
+              h('span', { dir: 'auto' }, a.name), a.fixed && h('span.tag', {}, 'Default')))),
+          agentId === 'new' ? newAgent() : agentDetail(S.agents.find((a) => a.id === agentId))),
+        h('p.help', {}, 'Agents run on Claude Code, with your Claude subscription. They ask before changing files or running commands, unless you turned that off in Computer control.'),
+      ];
+    },
+  },
+
   memory: {
     label: 'Memory',
     icon: '<path d="M5.5 3.5h9v13L10 13.2l-4.5 3.3z"/>',
@@ -354,6 +375,86 @@ const PAGES = {
     },
   },
 };
+
+const NOTES_LABEL = 'Notes. Cortex reads them and sets the agent up to match.';
+
+function agentFields(a) {
+  const limit = S.agentLimits;
+  return {
+    name: h('input', { type: 'text', id: 'a-name', dir: 'auto', maxLength: limit.name, value: a?.name || '' }),
+    description: h('textarea.big', { id: 'a-about', dir: 'auto', rows: 2, maxLength: limit.description, value: a?.description || '',
+      placeholder: 'What is it for? Cortex picks agents by this.' }),
+    notes: h('textarea.big', { id: 'a-notes', dir: 'auto', rows: 9, maxLength: limit.notes, value: a?.notes || '',
+      placeholder: 'How should it work? For example: only read files, never change them. Work in Documents\\Invoices. Always answer with a table. Use the fastest model.' }),
+  };
+}
+
+const labelled = (label, el) => [h('label.field-label', { htmlFor: el.id }, label), el];
+
+function newAgent() {
+  const f = agentFields();
+  const message = h('p.msg-line.bad', { role: 'status' });
+  const submit = async (e) => {
+    e.preventDefault();
+    try {
+      agentId = await call('createAgent', { name: f.name.value, description: f.description.value, notes: f.notes.value });
+      render();
+      toast('Agent created');
+    } catch (err) {
+      message.textContent = err.message;
+    }
+  };
+  return h('form.detail', { onsubmit: submit },
+    labelled('Name', f.name), labelled('Description', f.description), labelled(NOTES_LABEL, f.notes), message,
+    h('div.line', {}, h('button.btn.main', { type: 'submit' }, 'Create agent')));
+}
+
+const ABILITY_NAMES = {
+  read_files: 'read files', write_files: 'change files', commands: 'run commands', web: 'use the web', screen: 'use the screen', connections: 'use your connected services',
+};
+
+// How Cortex set the agent up. Drawn again by itself when that changes.
+function agentSetup(a) {
+  const box = (...children) => h('div.setup', { id: 'a-setup', role: 'status' }, ...children);
+  if (a.status === 'reading') return box(h('p', {}, 'Cortex is reading the notes…'));
+  if (a.status === 'failed') {
+    return box(h('p', {}, `Cortex couldn’t read the notes: ${a.error}`),
+      h('p.help', {}, 'Until it can, the agent gets your notes word for word. ',
+        h('button.btn.link', { type: 'button', onclick: () => call('readAgentNotes', a.id).catch(() => {}) }, 'Try again')));
+  }
+  const all = a.abilities.length === Object.keys(ABILITY_NAMES).length;
+  const can = a.abilities.map((x) => ABILITY_NAMES[x]);
+  return box(
+    h('p', { dir: 'auto' }, a.summary || 'Claude Code with all of its tools.'),
+    a.problems.map((p) => h('p.warn', { dir: 'auto' }, p)),
+    h('p.help', {}, `${a.model}, ${a.effort} thinking. ${all ? 'Can use everything Cortex can.' : `Can ${can.join(', ') || 'only write answers'}.`}`,
+      a.folder && ' Works in ', a.folder && h('bdi', {}, a.folder), a.folder && '.'));
+}
+
+function agentDetail(a) {
+  const f = agentFields(a);
+  for (const [key, el] of Object.entries(f)) autosave(el, (v) => call('updateAgent', a.id, { [key]: v }));
+  const askDelete = (e) => {
+    const button = e.target;
+    button.disabled = true;
+    const remove = () => { unsaved.clear(); agentId = null; return apply('removeAgent', a.id); };
+    const bar = confirmBar(`Delete the agent “${a.name}”?`, 'Delete', remove, () => { bar.remove(); button.disabled = false; });
+    box.append(bar);
+    bar.scrollIntoView({ block: 'nearest' });
+  };
+  const box = h('div.detail', {},
+    labelled('Name', f.name), labelled('Description', f.description), labelled(NOTES_LABEL, f.notes),
+    h('div.field-label', {}, 'How it is set up'), agentSetup(a),
+    !a.fixed && h('div.line', {}, h('span.spacer'), h('button.btn.danger', { onclick: askDelete }, 'Delete')));
+  return box;
+}
+
+api.onAgents((agents) => {
+  if (!S) return;
+  S.agents = agents;
+  const a = section === 'agents' && agents.find((x) => x.id === agentId);
+  if (a) $('a-setup')?.replaceWith(agentSetup(a));
+});
 
 function newProject() {
   const name = h('input', { type: 'text', id: 'np-name', dir: 'auto', maxLength: 80, required: true });

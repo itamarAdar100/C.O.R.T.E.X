@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { saveKey, saveSection, saveTopLevel, resolveStt } from './config.js';
 import { synthesize } from './voice.js';
+import { LIMITS } from './agents.js';
 
 const bool = (v) => typeof v === 'boolean';
 const oneOf = (...list) => (v) => list.includes(v);
@@ -70,7 +71,7 @@ export async function checkKey(name, key, liveModel, fetchImpl = fetch) {
 }
 
 export class SettingsWindow {
-  // app: { electron: { BrowserWindow, ipcMain, shell }, cfg, appDir, dataDir, brains, projects, memory, pilot, openProject,
+  // app: { electron: { BrowserWindow, ipcMain, shell }, cfg, appDir, dataDir, brains, projects, memory, pilot, team, openProject,
   //   interrupt, setBrain, startsWithWindows, bounds(): the screen to open on, onOpen, onChange }
   constructor(app) {
     this.app = app;
@@ -119,6 +120,11 @@ export class SettingsWindow {
     win.loadFile(path.join(this.app.appDir, 'src', 'renderer', 'settings.html'), { hash: typeof section === 'string' ? section : '' });
   }
 
+  // An agent was changed, or Cortex finished reading its notes.
+  agentsChanged() {
+    this.win?.webContents.send('settings:agents', this.app.team.state());
+  }
+
   minimize() {
     this.win?.minimize();
   }
@@ -144,6 +150,8 @@ export class SettingsWindow {
       maxInstructions: MAX_INSTRUCTIONS,
       project: projects.active?.id || null,
       projects: projects.list().map(({ id, name, description }) => ({ id, name, description })),
+      agents: this.app.team.state(),
+      agentLimits: LIMITS,
       memory: { global: memory.read('global'), project: projects.active ? memory.read('project') : [] },
       startsWithWindows: startsWithWindows.get(),
       hotkeys: cfg.hotkeys,
@@ -248,6 +256,11 @@ export class SettingsWindow {
       }
       await electron.shell.trashItem(p.dir);
     },
+
+    createAgent: (fields) => this.app.team.save(null, fields),
+    updateAgent: (id, patch) => { this.app.team.save(id, patch); },
+    readAgentNotes: (id) => this.app.team.setUp(id),
+    removeAgent: (id) => { this.app.team.remove(id); },
 
     addMemory: (fact) => { this.app.memory.save(String(fact), 'global'); },
     removeMemory: (scope, line) => { this.app.memory.remove(line, scope === 'project' ? 'project' : 'global'); },

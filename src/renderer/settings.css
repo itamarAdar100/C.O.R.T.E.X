@@ -95,7 +95,7 @@ input[type="checkbox"] { flex: none; appearance: none; margin: 0; cursor: pointe
 kbd { padding: 2px 8px; font: inherit; font-size: 13px; color: var(--p-accent); border: 1px solid var(--p-line-strong); border-radius: 6px; }
 .add { margin-bottom: 12px; }
 
-/* ---------- Projects ---------- */
+/* ---------- Projects and agents ---------- */
 .split { display: grid; grid-template-columns: 300px 1fr; gap: 24px; align-items: start; }
 .picks { display: flex; flex-direction: column; gap: 4px; }
 .pick { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px; padding: 8px 12px; text-align: start; cursor: pointer; background: none; border: 1px solid transparent; border-radius: 9px; }
@@ -108,6 +108,10 @@ kbd { padding: 2px 8px; font: inherit; font-size: 13px; color: var(--p-accent); 
 .field-label:first-child { margin-top: 0; }
 .detail .line { margin-top: 18px; flex-wrap: wrap; }
 .detail .confirm { margin: 18px -20px -20px; }
+.setup { padding: 12px 14px; border: 1px solid var(--p-line-strong); border-radius: 8px; user-select: text; overflow-wrap: anywhere; }
+.setup p { margin: 0; }
+.setup p + p { margin-top: 8px; }
+.setup .warn { color: var(--p-warn); }
 .spacer { flex: 1; }
 
 @media (min-width: 2200px) {

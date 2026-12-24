@@ -1,7 +1,7 @@
 // Gemini Live brain: one realtime connection where Gemini hears you, thinks and
 // talks by itself (no separate speech-to-text or text-to-speech). Everything it
 // hears and says also comes back as text for the panel. It has Cortex's memory and
-// project tools, and hands files, code, commands and screen work to Claude Code.
+// project tools, and hands files, code, commands and other big jobs to the agents (agents.js).
 //
 // Runs in the main process so the API key never reaches the renderer.
 // API: https://ai.google.dev/api/live
@@ -13,8 +13,8 @@ const OUT_BYTES_PER_MS = (24000 * 2) / 1000; // Gemini speaks 24 kHz, 16-bit mon
 const MAX_QUEUE = 200; // messages kept while (re)connecting: about 8 s of microphone audio
 const MAX_RETRIES = 2;
 
-// Tools Gemini runs itself. Everything else (files, code, looking at the screen) goes through claude_code.
-const DIRECT_TOOLS = /^(memory_|project_|open$|control_computer$)/;
+// Tools Gemini runs itself. Everything else (files, code, looking at the screen) goes to an agent.
+const DIRECT_TOOLS = /^(memory_|project_|open$|control_computer$|use_agent$)/;
 
 export const LIVE_PROMPT = `
 You are Cortex, a personal assistant living as a small orb on the user's Windows 11 PC. This is a live voice
@@ -24,8 +24,8 @@ conversation; the user can also read everything you say in a text panel.
   Answer in the language of the user's last sentence. Short words like "כן" and "לא" are Hebrew.
 - Keep answers short and natural: one to three sentences unless they ask for detail.
 - For anything that needs files, code, terminal commands, seeing what is on the screen, or long careful work,
-  call claude_code with the complete task. Say briefly that you are on it. When the result arrives, sum it up in a
-  sentence or two; the full answer is already shown in the panel.
+  call use_agent with the agent that suits it and the complete task. Say briefly that you are on it and keep talking meanwhile.
+  When the report arrives, sum it up in a sentence or two; all of it is already shown in the panel.
 - Never claim something was done unless a tool result says so.
 - Save lasting facts about the user with memory_save without being asked; never save passwords or secrets.
 - When the user asks to talk to Claude or another model, call switch_model.
@@ -91,15 +91,14 @@ export class LiveTranscript {
 }
 
 export class LiveAgent {
-  // delegate: async (task, signal) => Claude Code's final text. switchModel: async (name, lastUserText) => text.
+  // switchModel: async (name, lastUserText) => text.
   // emit: (event) => void, sent to the renderer.
-  constructor(cfg, { model, tools, askApproval, getContext, delegate, switchModel, emit, WebSocketImpl }) {
+  constructor(cfg, { model, tools, askApproval, getContext, switchModel, emit, WebSocketImpl }) {
     this.cfg = cfg;
     this.model = model;
     this.tools = tools.filter((t) => DIRECT_TOOLS.test(t.name));
     this.askApproval = askApproval;
     this.getContext = getContext;
-    this.delegate = delegate;
     this.switchModel = switchModel;
     this.emit = emit;
     this.WebSocket = WebSocketImpl || globalThis.WebSocket;
@@ -109,7 +108,6 @@ export class LiveAgent {
     this.ready = false;
     this.queue = [];
     this.running = new Map(); // tool call id -> AbortController
-    this.claudeChain = Promise.resolve();
     this.lastUserText = '';
     this.transcript = this.#newTranscript();
   }
@@ -217,12 +215,6 @@ export class LiveAgent {
       return d;
     });
     functionDeclarations.push({
-      name: 'claude_code',
-      description:
-        'Hands a task to Claude Code, a much stronger agent on this PC that can read and write files, run terminal commands, ' +
-        'write code, research the web, and see the screen. Takes a while; keep talking meanwhile. Returns its final answer.',
-      parameters: toGeminiSchema({ task: z.string().describe('The full task, with all the details it needs.') }),
-    }, {
       name: 'switch_model',
       description: `Ends this live conversation and switches Cortex to another model. Available: ${this.cfg.models.map((m) => m.label).join(', ')}.`,
       parameters: toGeminiSchema({ name: z.string().describe('Model name, e.g. "claude"') }),
@@ -378,19 +370,6 @@ export class LiveAgent {
 
   async #runTool(name, args, signal) {
     if (name === 'switch_model') return this.switchModel(String(args.name || ''), this.lastUserText);
-    if (name === 'claude_code') {
-      const task = String(args.task || '');
-      this.emit({ type: 'tool', name, input: args });
-      // One job at a time: Claude Code would drop the first job if a second one started.
-      const job = this.claudeChain.then(() => {
-        if (signal.aborted) throw new Error('Cancelled.');
-        return this.delegate(task, signal);
-      });
-      this.claudeChain = job.catch(() => {});
-      const text = await job;
-      if (!signal.aborted) this.emit({ type: 'claude', text });
-      return text;
-    }
     const tool = this.tools.find((t) => t.name === name);
     if (!tool) throw new Error(`Unknown tool ${name}`);
     const parsed = z.object(tool.inputSchema).safeParse(args);
@@ -405,6 +384,8 @@ export class LiveAgent {
       if (answer !== 'allow' && answer !== 'always') return 'The user declined this action.';
     }
     const result = await tool.handler(parsed.data, { signal });
-    return result.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n') || 'Done.';
+    const text = result.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n') || 'Done.';
+    if (name === 'use_agent' && !signal.aborted) this.emit({ type: 'report', agent: parsed.data.agent, text });
+    return text;
   }
 }
