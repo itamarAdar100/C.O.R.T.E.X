@@ -21,6 +21,7 @@
 - **Settings on a full screen.** Pick which models you can switch to, write instructions for all of them or for one, manage projects and memory, and set the voice, computer control and keys. Open it with the sliders button in the panel, the tray menu, `/settings`, or *"open Cortex settings"* / *"תפתח את ההגדרות של קורטקס"*.
 - **Claude Code inside.** It runs on the Claude Agent SDK, so it gets the same tools as Claude Code: files, terminal, web search and fetch, MCP servers and sub-agents.
 - **Controls the computer, fast.** Ask for anything on the screen. The orb turns orange, and an orange cursor of its own clicks, types (Hebrew too), scrolls, drags and opens apps, while your mouse stays where you left it. A separate quick Claude session (Sonnet 5.6) does it, whichever model you talk to. Plain commands such as *"click Save"* / *"תגלול למטה"* start right away.
+- **Knows the real buttons and fields.** In apps that offer it, Cortex reads the buttons, fields and checkboxes from Windows itself instead of guessing from the picture. It hits them exactly, fills fields and checks that the text got there, and never reads passwords. Other apps work from the picture, as before. If a window pops up or moves before a click, Cortex looks again first.
 - **Press Esc twice to stop it.** If you click something yourself meanwhile, it looks at the screen again before going on.
 - **Asks before risky steps.** Commands that change things, file edits and jobs on the screen show an Allow / Always / Deny card. During a job on the screen it asks again before sending, buying or deleting something. Read-only actions run straight away.
 
@@ -95,7 +96,7 @@ The settings screen covers what most people change, and its changes take effect 
 - **Claude models:** Opus 5.6 (default), Sonnet 5.6 and Haiku 5.5 are in `models`; say *"switch to Sonnet"* / *"תעבור להייקו"*. They share one conversation. `claude.effort: "low"` answers faster. `claude.model` is the one that does jobs handed over by local models.
 - **Gemini 4 Live:** `live.voice`, `live.thinkingLevel` (empty is fastest), `live.googleSearch`, and `live.idleMs` (how much quiet ends the conversation).
 - **Automatic memory:** `memory.auto: false` turns it off (then only you and the active model save things). `memory.model` is the small Claude model that reviews conversations with Claude and Gemini, on your Claude subscription. Conversations with a local model are reviewed by that same local model, so they stay on your PC.
-- **Controlling the computer** (`control`): `model` (`claude-sonnet-5-6`; `claude-opus-5-6` for hard jobs), `effort`, `cursorSpeed` (`fast` / `balanced` / `calm`), `shotWidth`, and `approval`: `"task"` asks before each job, `"risky"` starts at once and asks only before sending, buying or deleting.
+- **Controlling the computer** (`control`): `model` (`claude-sonnet-5-6`; `claude-opus-5-6` for hard jobs), `effort`, `cursorSpeed` (`fast` / `balanced` / `calm`), `shotWidth`, and `approval`: `"task"` asks before each job, `"risky"` starts at once and asks only before sending, buying or deleting. `elements: false` makes it work from pictures only.
 - **Approvals:** `claude.approvalMode: "auto"` turns off the prompts. Only do that if you fully trust what you ask it to do.
 - **Voices:** `tts.edgeVoiceHebrew` (`he-IL-AvriNeural` or `he-IL-HilaNeural`) and `tts.edgeVoiceEnglish`.
 - **Local speech models:** `stt.localModel` works out whether you spoke Hebrew or English and transcribes English; `stt.localModelHebrew` ([ivrit.ai](https://huggingface.co/ivrit-ai)) transcribes Hebrew. On weak PCs, set `localModel` to `"onnx-community/whisper-small"`, and `localModelHebrew` to `""` to use one model for both (less accurate). `stt.languages` lists the languages you speak.
@@ -128,6 +129,7 @@ I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech
 | `src/main/control.js` | Runs the steps, moves the orange cursor, waits for the screen to settle, Esc twice to stop |
 | `src/main/cursorWindow.js`, `src/renderer/cursor.*` | The orange cursor, in a see-through window that screenshots leave out |
 | `src/main/winInput.js` | Mouse, keyboard and screen pixels through Windows itself (`koffi`, prebuilt, nothing to compile) |
+| `src/main/uia.js`, `src/main/uiElements.js` | The real buttons and fields, read from Windows (UI Automation) in a helper process that a hung app can't freeze |
 | `src/renderer/control-tint.js` | Turns the orb orange while Cortex is in control |
 | `src/main/voice.js` | Speech-to-text (Groq / OpenAI / ElevenLabs) and text-to-speech (Edge / Windows / OpenAI / ElevenLabs) |
 | `src/main/speechText.js` | Splits Claude's streamed text into speakable sentences and skips code |
@@ -143,7 +145,10 @@ I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech
 npm run dev     # opens DevTools for the orb window
 npm test        # unit tests
 npm run check   # syntax check of the main process
+node test/uia.windows.js   # Windows only: opens test windows and controls them, so leave the mouse alone
 ```
+
+Parts of the computer control come from NVIDIA's NOCA (Apache-2.0); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Known limits (prototype)
 
