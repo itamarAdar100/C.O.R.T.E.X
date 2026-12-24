@@ -1,6 +1,6 @@
 // Cortex main process: the floating orb window, hotkeys, tray, and the bridge
 // between the renderer (mic, animation, panel) and Claude + voice services.
-import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, Tray, nativeImage, screen, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, Tray, nativeImage, screen, session, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,7 @@ import { ControlAgent, isScreenCommand } from './controlAgent.js';
 import { CursorWindow } from './cursorWindow.js';
 import { WinInput } from './winInput.js';
 import { MemoryStore, memoryTools } from './memory.js';
+import { ChatStore } from './chats.js';
 import { MemoryKeeper } from './memoryKeeper.js';
 import { ProjectManager, projectTools, parseProjectCommand, parseRemember } from './projects.js';
 import { SettingsWindow, instructionsBlock, parseSettingsCommand } from './settings.js';
@@ -35,6 +36,7 @@ let cursor;
 let projects;
 let memory;
 let keeper;
+let chats;
 let settings;
 let panelOpen = false;
 let panelBelow = false; // the orb is in the top half of the screen, so the panel hangs under it
@@ -207,6 +209,7 @@ function resetSpeech() {
 }
 
 function newConversation() {
+  chats.startNew();
   brains.newConversation();
   pilot.newConversation();
 }
@@ -269,8 +272,17 @@ function projectInfo() {
 }
 
 function openProject(p) {
+  const moved = projects.active?.id !== p?.id;
   projects.setActive(p);
   send('project:changed', projectInfo());
+  if (!moved) return; // only its name changed
+  pilot.newConversation();
+  showChat();
+}
+
+// Shows the current conversation in the panel. stopped: whatever Cortex was doing was interrupted for it.
+function showChat(stopped = false) {
+  send('chat:show', { messages: chats.current().messages, stopped });
 }
 
 function saveBrain(id) {
@@ -346,6 +358,7 @@ function registerIpc() {
       resetSpeech();
       brains.current.sendText(text);
       keeper.add({ user: text }); // typed text is not in the live transcript
+      chats.add(chats.current(), { user: text, by: 'live' });
       send('agent:done', { aborted: false });
       return;
     }
@@ -414,8 +427,7 @@ function registerIpc() {
     // "remember that …" / "תזכור ש…": saved directly, so it works with every model.
     const fact = parseRemember(text);
     if (fact) {
-      // Personal facts go to global memory; models can also save project facts with memory_save.
-      const scope = memory.save(fact, 'global');
+      const scope = memory.save(fact);
       return reply(he
         ? (scope === 'project' ? 'שמרתי בזיכרון של הפרויקט.' : 'שמרתי בזיכרון. אזכור את זה.')
         : (scope === 'project' ? "Saved to this project's memory." : "Got it. I'll remember that."));
@@ -454,8 +466,10 @@ function registerIpc() {
     }
     // "click Save" / "תגלול למטה": straight to the screen, without a round through the main model.
     if (isScreenCommand(text)) {
+      const chat = chats.current();
       try {
         const done = await pilot.run(text);
+        chats.add(chat, { user: text, assistant: done, by: 'screen' });
         brains.current.note?.(`the user asked "${text}", and the screen pilot answered "${done}"`);
         if (live()) reply(done);
       } catch (err) {
@@ -464,10 +478,14 @@ function registerIpc() {
       return;
     }
     const local = brains.active.type === 'ollama' ? brains.active.id : null;
+    const chat = chats.current();
+    const project = projects.active;
     brains.current.send(text, {
       ...handlers,
       onDone: (r) => {
-        keeper.add({ user: text, assistant: r.text, local });
+        chats.add(chat, { user: text, assistant: r.text, by: local || 'claude' });
+        // Finished in another project: the model opened it for what you asked. Stopped: you moved on yourself.
+        keeper.add({ user: text, assistant: r.text, local, project: r.aborted ? project : projects.active });
         handlers.onDone(r);
       },
     });
@@ -481,8 +499,10 @@ function registerIpc() {
   ipcMain.on('settings:open', (_e, section) => settings.open(section));
 
   ipcMain.handle('project:list', () => projectInfo());
+  ipcMain.handle('chat:get', () => chats.current().messages);
   ipcMain.handle('project:set', (_e, id) => {
     interrupt();
+    send('agent:done', { aborted: true });
     openProject(id ? projects.list().find((p) => p.id === id) || null : null);
     return projectInfo();
   });
@@ -583,6 +603,7 @@ app.whenReady().then(() => {
     onStep: ({ name, input: i }) => send('agent:tool', { name: `mcp__cortex__${name}`, detail: summarizeInput(`mcp__cortex__${name}`, i) }),
   });
   projects = new ProjectManager(cfg, (id) => saveTopLevel(cfg, { project: id }));
+  chats = new ChatStore(projects);
   memory = new MemoryStore(path.join(app.getPath('userData'), 'memory'), projects);
 
   // All of Cortex's own tools, offered to Claude as one in-process MCP server ("cortex")
@@ -599,7 +620,9 @@ app.whenReady().then(() => {
   // modelId: the model you are talking to. Without it (a job handed to Claude Code) only the shared instructions count.
   const getContext = (modelId) => ({
     cwd: projects.active?.dir || cfg.claude.workspace,
-    prompt: memory.promptBlock() + projects.promptBlock() + instructionsBlock(cfg.instructions, modelId),
+    project: projects.active?.id || '',
+    chat: modelId ? chats.current() : null,
+    prompt: memory.promptBlock() + projects.promptBlock({ readsFolder: !modelId || brains.active.type === 'claude' }) + instructionsBlock(cfg.instructions, modelId),
   });
   brains = new Brains(cfg, { tools, cortexServer, askApproval, getContext, onLive, switchModel: switchFromLive });
   brains.refresh();
@@ -607,14 +630,15 @@ app.whenReady().then(() => {
     memory,
     projects,
     extract: async (ask) => brains.extract(ask),
+    onTurn: ({ project, ...said }) => chats.add(chats.current(project), { ...said, by: 'live' }),
     onSaved: (items) => send('memory:saved', items),
   });
 
   settings = new SettingsWindow({
-    electron: { BrowserWindow, ipcMain, shell },
+    electron: { BrowserWindow, dialog, ipcMain, shell },
     dataDir: app.getPath('userData'),
     bounds: () => screen.getDisplayMatching(win.getBounds()).bounds,
-    cfg, appDir: APP_DIR, brains, projects, memory, pilot, openProject, interrupt, startsWithWindows,
+    cfg, appDir: APP_DIR, brains, projects, chats, showChat, memory, pilot, openProject, interrupt, startsWithWindows,
     setBrain,
     onOpen: () => setPanel(false),
     onChange: () => { send('config:changed'); send('brain:changed', brains.info()); },

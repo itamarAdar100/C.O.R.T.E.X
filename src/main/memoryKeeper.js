@@ -19,10 +19,9 @@ export const KEEPER_SCHEMA = {
         type: 'object',
         properties: {
           fact: { type: 'string' },
-          scope: { type: 'string', enum: ['global', 'project'] },
           replaces: { type: 'string' },
         },
-        required: ['fact', 'scope', 'replaces'],
+        required: ['fact', 'replaces'],
       },
     },
   },
@@ -36,6 +35,7 @@ part of a conversation. Decide what, if anything, is worth remembering in future
 Save:
 - who the user is: name, family, friends, pets, work, studies, home, health needs, important dates
 - lasting preferences, habits, and how they want things done, including corrections of how the assistant behaves
+- the open project, if there is one: its goal, requirements, people, dates and choices
 - their devices, tools and accounts (never the logins), goals, plans, ongoing work, and decisions with the reason if they gave it
 
 Do not save:
@@ -56,7 +56,8 @@ Rules:
 - Speech recognition makes mistakes. Skip sentences that don't make sense.
 - "replaces": if a new fact updates or contradicts a remembered one, put that one's id here (like "G3") and write the
   complete up-to-date fact, keeping details that are still true. Otherwise use "".
-- "scope": "project" only for facts about the open project. Everything about the user is "global".
+- Ids starting with P are the open project's own memory, G is the general one. While a project is open, G can't be
+  changed: if a G fact is out of date, write the up-to-date fact with "replaces": "".
 - Most conversations have nothing worth saving. Then return {"memories": []}.
 Answer only with the JSON.
 `.trim();
@@ -74,12 +75,14 @@ const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
 export class MemoryKeeper {
   // extract: async ({ local, system, prompt, schema, signal }) => { memories }. `local` is the model id of the
   // local model to use, or null for Claude. onSaved: ([{ fact, scope, replaced }]) => void.
-  constructor(cfg, { memory, projects, extract, onSaved }) {
+  // onTurn({ user, assistant, project }): one finished turn of a live conversation.
+  constructor(cfg, { memory, projects, extract, onSaved, onTurn }) {
     this.cfg = cfg.memory;
     this.memory = memory;
     this.projects = projects;
     this.extract = extract;
     this.onSaved = onSaved;
+    this.onTurn = onTurn;
     this.pending = [];
     this.live = new Map(); // turn -> { user, assistant } of the running Gemini conversation
     this.timer = null;
@@ -94,9 +97,9 @@ export class MemoryKeeper {
     if (this.running?.local) this.running.abort.abort();
   }
 
-  add({ user, assistant = '', local = null }) {
+  add({ user, assistant = '', local = null, project = this.projects.active }) {
     if (!this.cfg.auto || !user?.trim()) return;
-    this.pending.push({ user: user.trim(), assistant: assistant.trim(), local, project: this.projects.active, bad: 0 });
+    this.pending.push({ user: user.trim(), assistant: assistant.trim(), local, project, bad: 0 });
     if (this.pending.length > MAX_PENDING) this.pending.shift();
     this.#schedule();
   }
@@ -109,13 +112,16 @@ export class MemoryKeeper {
   // Events of a live (Gemini) conversation.
   onLive(e) {
     if (e.type === 'transcript') {
-      const t = this.live.get(e.turn) || { user: '', assistant: '' };
+      const t = this.live.get(e.turn) || { user: '', assistant: '', project: this.projects.active };
       t[e.role === 'user' ? 'user' : 'assistant'] = e.text;
       this.live.set(e.turn, t);
     } else if (e.type === 'turnComplete' || (e.type === 'status' && e.status === 'closed')) {
       const turns = [...this.live.values()];
       this.live.clear();
-      for (const t of turns) this.add(t);
+      for (const t of turns) {
+        this.onTurn?.(t);
+        this.add(t);
+      }
     }
   }
 
@@ -188,8 +194,10 @@ export class MemoryKeeper {
     for (const item of items) {
       const fact = typeof item?.fact === 'string' ? item.fact.replace(/\s+/g, ' ').trim() : '';
       if (!fact || fact.length > 400 || looksSecret(fact)) continue;
-      const old = known.get(item.replaces);
-      const scope = old?.scope || (item.scope === 'project' && project ? 'project' : 'global');
+      // What is learned in a project stays in that project.
+      const scope = project ? 'project' : 'global';
+      const found = known.get(item.replaces);
+      const old = found?.scope === scope ? found : null;
       if (scope === 'project' && !fs.existsSync(project.dir)) continue; // the project was deleted
       if (old ? this.memory.replace(old.line, fact, scope, project) : this.memory.add(fact, scope, project)) {
         saved.push({ fact, scope, replaced: !!old });

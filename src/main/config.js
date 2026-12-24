@@ -110,6 +110,7 @@ export const DEFAULTS = {
       'mcp__cortex__screenshot',
       'mcp__cortex__memory_save', 'mcp__cortex__memory_search', 'mcp__cortex__memory_forget',
       'mcp__cortex__project_create', 'mcp__cortex__project_open', 'mcp__cortex__project_list',
+      'mcp__cortex__project_read_file',
     ],
     // Extra MCP servers, same shape as Claude Code's .mcp.json "mcpServers".
     mcpServers: {},

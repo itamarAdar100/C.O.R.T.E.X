@@ -225,6 +225,21 @@ api.onError(({ message, soft }) => {
   flashError();
 });
 
+// Another project was opened, or an earlier conversation: show what was said there.
+const hint = ui.messages.innerHTML;
+function showChat({ messages, stopped }) {
+  if (stopped) finishReply();
+  ui.messages.innerHTML = messages.length ? '' : hint;
+  for (const m of messages) {
+    if (m.user) addUser(m.user);
+    if (m.assistant) addEl('msg cortex', renderMarkdown(m.assistant));
+  }
+  currentBubble = null;
+  if (!agentDone) startCortexBubble(); // the rest of the answer comes here
+  else if (stopped && !live.engaged) setState('idle');
+}
+api.onChat(showChat);
+
 api.onReset(() => {
   live.reset();
   ui.messages.innerHTML = '';
@@ -700,6 +715,7 @@ api.onConfigChanged(async () => {
   ui.speakBtn.classList.toggle('off', !speak);
   showBrains(await api.listBrains());
   showProjects(await api.listProjects());
+  showChat({ messages: await api.getChat() });
   $('hint-key').textContent = cfg.hotkeys.hold.replace('Control', 'Ctrl');
   tuckSoon(5000); // say hello first, then go away
   // Warm up the local speech models in the background so the first command is fast.

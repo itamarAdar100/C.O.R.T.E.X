@@ -47,9 +47,9 @@ test('creating a project scaffolds a full Claude Code project', () => {
   assert.equal(saved, p.id);
 
   const mem = new MemoryStore(path.join(root, '_mem'), pm);
-  mem.save('Prefers short answers');
-  mem.save('Prefers short answers'); // no duplicates
-  mem.save('Uses Tailwind', 'project');
+  mem.save('Prefers short answers', 'global');
+  mem.save('Prefers short answers', 'global'); // no duplicates
+  mem.save('Uses Tailwind'); // the open project
   assert.equal(mem.read('global').length, 1);
   assert.equal(mem.read('project').length, 1);
   assert.match(mem.promptBlock(), /Prefers short answers[\s\S]*Uses Tailwind/);

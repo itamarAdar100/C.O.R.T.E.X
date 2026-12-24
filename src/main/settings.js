@@ -70,7 +70,7 @@ export async function checkKey(name, key, liveModel, fetchImpl = fetch) {
 }
 
 export class SettingsWindow {
-  // app: { electron: { BrowserWindow, ipcMain, shell }, cfg, appDir, dataDir, brains, projects, memory, pilot, openProject,
+  // app: { electron: { BrowserWindow, ipcMain, shell }, cfg, appDir, dataDir, brains, projects, chats, showChat, memory, pilot, openProject,
   //   interrupt, setBrain, startsWithWindows, bounds(): the screen to open on, onOpen, onChange }
   constructor(app) {
     this.app = app;
@@ -232,21 +232,63 @@ export class SettingsWindow {
       const p = projects.update(id, patch);
       if (projects.active?.id === id) openProject(p); // the panel shows its name
     },
-    readProject: (id) => this.app.projects.readInstructions(this.#project(id)),
+    readProject: (id) => {
+      const { projects, memory, chats } = this.app;
+      const p = this.#project(id);
+      return {
+        instructions: projects.readInstructions(p),
+        memory: memory.read('project', p),
+        files: projects.files(p),
+        chats: chats.list(p).map(({ id: chat, title, updated }) => ({ id: chat, title, updated })),
+        chat: projects.active?.id === id ? chats.current(p).id : null,
+      };
+    },
+    addProjectMemory: (id, fact) => { this.app.memory.add(String(fact), 'project', this.#project(id)); },
+    removeProjectMemory: (id, line) => { this.app.memory.remove(line, 'project', this.#project(id)); },
+    addFiles: async (id) => {
+      const p = this.#project(id);
+      const r = await this.app.electron.dialog.showOpenDialog(this.win, { title: `Add files to ${p.name}`, properties: ['openFile', 'multiSelections'] });
+      for (const f of r.filePaths) this.app.projects.addFile(p, f);
+      return r.filePaths.length;
+    },
+    removeFile: async (id, name) => {
+      const file = this.app.projects.filePath(this.#project(id), name);
+      if (file) await this.app.electron.shell.trashItem(file);
+    },
+    // Opens the project too, if another one is open.
+    openChat: (id, chat) => {
+      const { projects, chats, interrupt, openProject, showChat } = this.app;
+      const p = this.#project(id);
+      chats.open(p, chat);
+      interrupt();
+      if (projects.active?.id !== id) openProject(p);
+      showChat(true);
+    },
+    removeChat: (id, chat) => {
+      const { projects, chats, interrupt, showChat } = this.app;
+      const p = this.#project(id);
+      const shown = projects.active?.id === id && chats.current(p).id === chat;
+      if (shown) interrupt();
+      chats.remove(p, chat);
+      if (shown) showChat(true);
+    },
     writeProject: (id, text) => this.app.projects.writeInstructions(this.#project(id), String(text)),
     openProject: (id) => {
       const p = id ? this.#project(id) : null;
       this.app.interrupt();
       this.app.openProject(p);
+      this.app.showChat(true);
     },
     trashProject: async (id) => {
-      const { projects, interrupt, openProject, electron } = this.app;
+      const { projects, chats, showChat, interrupt, openProject, electron } = this.app;
       const p = this.#project(id);
       if (projects.active?.id === id) {
         interrupt();
         openProject(null);
+        showChat(true);
       }
       await electron.shell.trashItem(p.dir);
+      chats.forget(p);
     },
 
     addMemory: (fact) => { this.app.memory.save(String(fact), 'global'); },

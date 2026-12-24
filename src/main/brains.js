@@ -137,7 +137,7 @@ export class Brains {
       };
       agent = this.isLive
         ? new LiveAgent(this.cfg, { ...shared, tools: this.computerTools, emit: this.onLive, switchModel: this.switchModel })
-        : new LocalAgent(this.cfg, { ...shared, computerTools: this.computerTools });
+        : new LocalAgent(this.cfg, { ...shared, id, computerTools: this.computerTools });
       this.locals.set(id, agent);
     }
     return agent;

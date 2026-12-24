@@ -8,6 +8,9 @@ import { spawnSync } from 'node:child_process';
 import { z } from 'zod';
 import { tool } from '@anthropic-ai/claude-agent-sdk';
 
+const MAX_OWN = 8000; // characters of a project's instructions that local models and Gemini get
+const MAX_READ = 20000; // characters of a file per project_read_file call
+
 export function slugify(name) {
   const s = name
     .normalize('NFKD')
@@ -29,10 +32,11 @@ ${description || '_No description yet. Ask Cortex to update it._'}
 ## About this project
 - Created by Cortex on ${created}.
 - The owner talks in Hebrew or English. Answer in the language they use.
-- Project memory (facts and decisions worth keeping) is imported below. Inside Cortex, save new facts with the
-  \`memory_save\` tool (scope "project"). Outside Cortex, add a line "- fact" to \`.cortex/memory.md\`.
+- Project memory (facts and decisions worth keeping) is imported below. It belongs to this project only. Inside
+  Cortex, save new facts with the \`memory_save\` tool. Outside Cortex, add a line "- fact" to \`.cortex/memory.md\`.
 
 ## How to work here
+- Files the owner added for you to use are in \`files/\`.
 - Keep working notes in \`notes/\` and write important decisions in \`docs/decisions.md\` with the date and the reason.
 - Before large or irreversible changes, explain the plan briefly and ask.
 - Keep this file up to date when the project's goal or setup changes.
@@ -166,14 +170,47 @@ export class ProjectManager {
     this.saveActive(project ? project.id : null);
   }
 
+  // ---------- Files you gave the project ----------
+
+  files(p) {
+    const dir = path.join(p.dir, 'files');
+    if (!fs.existsSync(dir)) return [];
+    return fs.readdirSync(dir, { withFileTypes: true }).filter((f) => f.isFile() && !f.name.startsWith('.')).map((f) => f.name).sort();
+  }
+
+  // Copies a file in. Never overwrites: a second "plan.pdf" becomes "plan (2).pdf".
+  addFile(p, from) {
+    const dir = path.join(p.dir, 'files');
+    fs.mkdirSync(dir, { recursive: true });
+    const { name, ext } = path.parse(from);
+    let to = name + ext;
+    for (let i = 2; fs.existsSync(path.join(dir, to)); i++) to = `${name} (${i})${ext}`;
+    fs.copyFileSync(from, path.join(dir, to), fs.constants.COPYFILE_EXCL);
+    return to;
+  }
+
+  // The full path of one of the project's files, or null.
+  filePath(p, name) {
+    return this.files(p).includes(name) ? path.join(p.dir, 'files', name) : null;
+  }
+
   // Text added to every brain's instructions about the current project.
-  promptBlock() {
+  // readsFolder: this brain is Claude Code, which loads the project's CLAUDE.md by itself.
+  promptBlock({ readsFolder = true } = {}) {
     const all = this.list();
     let out = `\nProjects live in ${this.root}. `;
     out += all.length ? `Existing projects: ${all.map((p) => p.name).join(', ')}.` : 'There are no projects yet.';
     if (this.active) {
       out += `\nCURRENT PROJECT: "${this.active.name}" (folder: ${this.active.dir}). ${this.active.description || ''}` +
         '\nWork inside this folder by default. Its CLAUDE.md holds the project instructions.';
+      const files = this.files(this.active);
+      if (files.length) {
+        out += `\nFiles the user gave this project (in ${path.join(this.active.dir, 'files')}): ${files.slice(0, 50).join(', ')}` +
+          `${files.length > 50 ? ` and ${files.length - 50} more` : ''}. Read the ones that matter before you answer about them` +
+          `${readsFolder ? '' : ', with project_read_file'}.`;
+      }
+      const own = readsFolder ? '' : this.readInstructions(this.active).replace(/## Project memory\s*@\.cortex\/memory\.md\s*/, '').trim();
+      if (own) out += `\n\nThe project's instructions:\n${own.slice(0, MAX_OWN)}\n`;
     } else {
       out += '\nNo project is open right now (general mode).';
     }
@@ -210,6 +247,19 @@ export function projectTools(projects, onSwitch) {
         return ok(all.length
           ? all.map((p) => `${p.name}${projects.active?.id === p.id ? ' (open)' : ''}: ${p.description || ''} [${p.dir}]`).join('\n')
           : 'No projects yet.');
+      }),
+    tool('project_read_file', 'Reads a text file that the user gave the open project.',
+      { name: z.string().describe('File name, as listed in your instructions'), from: z.number().optional().describe('Character to start at, for the next part of a long file') },
+      async ({ name, from = 0 }) => {
+        const p = projects.active;
+        if (!p) return ok('No project is open.');
+        const file = projects.filePath(p, name);
+        if (!file) return ok(`There is no such file. The project's files: ${projects.files(p).join(', ') || 'none'}.`);
+        const data = fs.readFileSync(file);
+        if (data.subarray(0, 8000).includes(0) || /\.pdf$/i.test(name)) return ok(`This is not a text file. Hand the job to Claude Code, with its path: ${file}`);
+        const text = data.toString('utf8');
+        const end = from + MAX_READ;
+        return ok(text.slice(from, end) + (end < text.length ? `\n(…there is more: call again with from: ${end})` : '') || '(empty)');
       }),
   ];
 }

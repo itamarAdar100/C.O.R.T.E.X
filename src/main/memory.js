@@ -1,7 +1,9 @@
 // Long-term memory, shared by every brain (Claude and open-source models).
 // Plain Markdown files you can read and edit yourself:
 //   global:  <settings folder>/memory/global.md     (you, your preferences, your life)
-//   project: <project folder>/.cortex/memory.md      (facts about one project)
+//   project: <project folder>/.cortex/memory.md      (everything learned while that project is open)
+// A project's memory is used only in that project. The global one can be read there too, but only
+// changes if you ask for it.
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -38,8 +40,8 @@ export class MemoryStore {
     return fs.readFileSync(f, 'utf8').split(/\r?\n/).filter((l) => l.startsWith('- ')).map((l) => l.slice(2));
   }
 
-  // Returns the scope it was saved to.
-  save(fact, scope = 'global') {
+  // Where new facts go: the open project, if there is one. Returns the scope it was saved to.
+  save(fact, scope = 'project') {
     const realScope = this.file(scope) ? scope : 'global';
     this.add(fact, realScope);
     return realScope;
@@ -72,8 +74,8 @@ export class MemoryStore {
   }
 
   // Removes exactly this line (as returned by read).
-  remove(line, scope) {
-    const f = this.file(scope);
+  remove(line, scope, project) {
+    const f = this.file(scope, project);
     if (!f || !fs.existsSync(f)) return false;
     const lines = fs.readFileSync(f, 'utf8').split(/\r?\n/);
     const i = lines.indexOf(`- ${line}`);
@@ -84,10 +86,13 @@ export class MemoryStore {
     return true;
   }
 
+  // In a project, its own memory comes first; the global one is touched only if nothing matched there.
   forget(text) {
     let removed = 0;
-    const needle = text.toLowerCase();
-    for (const scope of ['global', 'project']) {
+    const needle = text.toLowerCase().trim();
+    if (!needle) return 0;
+    for (const scope of ['project', 'global']) {
+      if (removed) break;
       const f = this.file(scope);
       if (!f || !fs.existsSync(f)) continue;
       const lines = fs.readFileSync(f, 'utf8').split(/\r?\n/);
@@ -125,8 +130,9 @@ export class MemoryStore {
     const p = newest(all.project, Math.max(maxChars / 2, maxChars - size(all.global)));
     const g = newest(all.global, maxChars - size(p));
     let out = '';
-    if (g.length) out += `\nWhat you remember about the user (long-term memory):\n${g.map((l) => `- ${l}`).join('\n')}\n`;
-    if (p.length) out += `\nWhat you remember about the current project:\n${p.map((l) => `- ${l}`).join('\n')}\n`;
+    if (g.length) out += `\nWhat you remember about the user${this.projects.active ? ' in general' : ' (long-term memory)'}:\n${g.map((l) => `- ${l}`).join('\n')}\n`;
+    if (p.length) out += `\nWhat you remember in the current project. Where it differs from the general memory, this counts:\n${p.map((l) => `- ${l}`).join('\n')}\n`;
+    if (this.projects.active) out += '\nThis project has its own memory: what you save now is remembered only in this project.\n';
     if (g.length + p.length < all.global.length + all.project.length) out += '(…older facts are in memory too; use memory_search)\n';
     return out;
   }
@@ -137,10 +143,10 @@ export function memoryTools(memory) {
   return [
     tool('memory_save',
       'Saves a lasting fact to long-term memory so you remember it in future conversations: the user\'s preferences, ' +
-      'personal details they share, decisions, names, how they like things done. Use scope "project" for facts about ' +
-      'the current project only. Save without asking when the user says "remember" or shares something clearly lasting.',
-      { fact: z.string().describe('One short, self-contained fact, in the user\'s language'), scope: z.enum(['global', 'project']).optional() },
-      async ({ fact, scope }) => ok(`Saved to ${memory.save(fact, scope || 'global')} memory.`)),
+      'personal details they share, decisions, names, how they like things done. While a project is open, it is saved in ' +
+      'that project\'s own memory. Save without asking when the user says "remember" or shares something clearly lasting.',
+      { fact: z.string().describe('One short, self-contained fact, in the user\'s language'), everywhere: z.boolean().optional().describe('true only if the user explicitly asked to remember it outside this project too') },
+      async ({ fact, everywhere }) => ok(`Saved to ${memory.save(fact, everywhere ? 'global' : 'project') === 'project' ? 'this project\'s' : 'general'} memory.`)),
     tool('memory_search', 'Searches long-term memory (global and current project).', { query: z.string() },
       async ({ query }) => {
         const hits = memory.search(query);

@@ -7,6 +7,7 @@
 // API: https://ai.google.dev/api/live
 import { z } from 'zod';
 import { ASKS_ITSELF } from './agent.js';
+import { newChat, recap } from './chats.js';
 
 const URL_BASE = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const OUT_BYTES_PER_MS = (24000 * 2) / 1000; // Gemini speaks 24 kHz, 16-bit mono
@@ -103,8 +104,8 @@ export class LiveAgent {
     this.switchModel = switchModel;
     this.emit = emit;
     this.WebSocket = WebSocketImpl || globalThis.WebSocket;
-    this.sessionAllow = new Set();
-    this.handle = null; // lets a new connection continue the same conversation
+    this.own = newChat(); // used when getContext gives no chat
+    this.chat = this.own; // the conversation this connection belongs to
     this.ws = null;
     this.ready = false;
     this.queue = [];
@@ -186,8 +187,7 @@ export class LiveAgent {
 
   newConversation() {
     this.stop();
-    this.handle = null;
-    this.sessionAllow.clear();
+    this.own = newChat();
   }
 
   #fail(message) {
@@ -211,6 +211,7 @@ export class LiveAgent {
 
   setupMessage() {
     const L = this.cfg.live;
+    const handle = this.chat.gemini;
     const functionDeclarations = this.tools.map((t) => {
       const d = { name: t.name, description: t.description };
       if (Object.keys(t.inputSchema).length) d.parameters = toGeminiSchema(t.inputSchema);
@@ -235,22 +236,24 @@ export class LiveAgent {
           speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: L.voice } } },
           ...(L.thinkingLevel ? { thinkingConfig: { thinkingLevel: L.thinkingLevel.toUpperCase() } } : {}),
         },
-        systemInstruction: { parts: [{ text: `${LIVE_PROMPT}\n${this.getContext().prompt}` }] },
+        systemInstruction: { parts: [{ text: `${LIVE_PROMPT}\n${this.getContext().prompt}${handle ? '' : `\n${recap(this.chat, 'live')}`}` }] },
         tools: [{ functionDeclarations }, ...(L.googleSearch ? [{ googleSearch: {} }] : [])],
         inputAudioTranscription: {},
         outputAudioTranscription: {},
         contextWindowCompression: { slidingWindow: {} }, // no 15-minute limit
-        sessionResumption: this.handle ? { handle: this.handle } : {},
+        sessionResumption: handle ? { handle } : {},
       },
     };
   }
 
   #connect() {
+    this.chat = this.#chatNow();
+    const { chat } = this;
     const ws = new this.WebSocket(`${this.cfg.live.url || URL_BASE}?key=${encodeURIComponent(this.cfg.keys.gemini)}`);
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
     this.ready = false;
-    const usedHandle = !!this.handle;
+    const usedHandle = !!chat.gemini;
     clearTimeout(this.setupTimer);
     this.setupTimer = setTimeout(() => {
       if (this.ws === ws && !this.ready) this.#fail('Gemini did not answer. Check your internet connection.');
@@ -270,9 +273,9 @@ export class LiveAgent {
       if (this.ws !== ws) return; // we closed it
       const wasReady = this.ready;
       this.ready = false;
-      if (!wasReady && usedHandle) this.handle = null; // the saved conversation expired: start fresh
+      if (!wasReady && usedHandle) chat.gemini = null; // the saved conversation expired: start fresh
       // Google ends every connection after about 10 minutes; continue on a new one.
-      const canRetry = wasReady ? !!this.handle : usedHandle;
+      const canRetry = wasReady ? !!chat.gemini : usedHandle;
       if (canRetry && this.retries < MAX_RETRIES) {
         this.retries++;
         this.#connect();
@@ -281,6 +284,16 @@ export class LiveAgent {
       this.#fail(this.#closeReason(e, wasReady));
     };
     ws.onerror = () => {}; // a close event always follows
+  }
+
+  #chatNow() {
+    return this.getContext().chat || this.own;
+  }
+
+  #reconnect() {
+    const old = this.ws;
+    this.#connect();
+    old.close();
   }
 
   #closeReason(e, wasReady) {
@@ -314,7 +327,7 @@ export class LiveAgent {
     }
     if (msg.sessionResumptionUpdate) {
       const u = msg.sessionResumptionUpdate;
-      if (u.resumable && u.newHandle) this.handle = u.newHandle;
+      if (u.resumable && u.newHandle) this.chat.gemini = u.newHandle;
     }
     if (msg.serverContent) this.#onContent(msg.serverContent);
     for (const call of msg.toolCall?.functionCalls || []) this.#runCall(call);
@@ -350,6 +363,8 @@ export class LiveAgent {
       this.retries = 0; // the connection works
       this.transcript.complete();
       this.emit({ type: 'turnComplete' });
+      // A project was opened or closed by voice: go on in that project's own conversation.
+      if (this.ws && !this.running.size && this.#chatNow() !== this.chat) this.#reconnect();
     }
   }
 
@@ -399,9 +414,9 @@ export class LiveAgent {
     const fullName = `mcp__cortex__${name}`;
     this.emit({ type: 'tool', name: fullName, input: args });
     const c = this.cfg.claude;
-    if (!(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || ASKS_ITSELF.has(fullName) || this.sessionAllow.has(fullName))) {
+    if (!(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || ASKS_ITSELF.has(fullName) || this.chat.allow.has(fullName))) {
       const answer = await this.askApproval({ toolName: fullName, input: args }, signal);
-      if (answer === 'always') this.sessionAllow.add(fullName);
+      if (answer === 'always') this.chat.allow.add(fullName);
       if (answer !== 'allow' && answer !== 'always') return 'The user declined this action.';
     }
     const result = await tool.handler(parsed.data, { signal });
