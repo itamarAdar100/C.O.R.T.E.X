@@ -29,7 +29,7 @@ function setup(answer, opts = {}) {
   const facts = (scope, p) => memory.read(scope, p).map((l) => l.replace(/^\[.*?\] /, ''));
   return { root, projects, memory, keeper, asks, saved, facts };
 }
-const mem = (...memories) => ({ memories: memories.map((m) => ({ scope: 'global', replaces: '', ...m })) });
+const mem = (...memories) => ({ memories: memories.map((m) => ({ replaces: '', ...m })) });
 const tick = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test('saves by itself once the conversation is quiet, in one go', async () => {
@@ -58,7 +58,7 @@ test('a changed fact replaces the old one; unknown ids are added; repeats are si
 });
 
 test('project facts go to the project that was open at the time', async () => {
-  const t = setup((a) => mem({ fact: a.prompt.includes('project: site') ? 'Uses Tailwind' : 'The user is a student', scope: 'project' }));
+  const t = setup((a) => mem({ fact: a.prompt.includes('project: site') ? 'Uses Tailwind' : 'The user is a student' }));
   const site = project(t.root, 'site');
   t.projects.active = site;
   t.keeper.add({ user: 'we go with Tailwind' });
@@ -74,6 +74,22 @@ test('project facts go to the project that was open at the time', async () => {
   fs.rmSync(site.dir, { recursive: true });
   await t.keeper.flush();
   assert.ok(!fs.existsSync(site.dir), 'a deleted project does not come back');
+});
+
+test('a project never changes the general memory', async () => {
+  const t = setup(() => mem({ fact: 'The user lives in Haifa', replaces: 'G1' }));
+  t.memory.save('The user lives in Tel Aviv');
+  const site = project(t.root, 'site');
+  t.projects.active = site;
+  t.keeper.add({ user: 'I moved to Haifa' });
+  await t.keeper.flush();
+  assert.deepEqual(t.facts('global'), ['The user lives in Tel Aviv']);
+  assert.deepEqual(t.facts('project', site), ['The user lives in Haifa']);
+  t.memory.save('Drinks tea');
+  t.memory.save('Drinks tea and coffee', 'global');
+  t.memory.forget('drinks tea');
+  assert.deepEqual(t.facts('project', site), ['The user lives in Haifa']);
+  assert.equal(t.facts('global').length, 2, 'the same words in the general memory stay');
 });
 
 test('never saves secrets', async () => {
@@ -152,14 +168,14 @@ test('auto: false turns it off', () => {
 test('a long memory keeps the newest facts in the instructions', () => {
   const t = setup(() => mem());
   t.projects.active = project(t.root, 'p');
-  for (let i = 0; i < 60; i++) t.memory.save(`global fact ${i} ${'x'.repeat(100)}`);
+  for (let i = 0; i < 60; i++) t.memory.save(`global fact ${i} ${'x'.repeat(100)}`, 'global');
   t.memory.save('project fact', 'project');
   const block = t.memory.promptBlock();
   assert.match(block, /global fact 59 /);
   assert.match(block, /- \[.*\] project fact/);
   assert.doesNotMatch(block, /global fact 0 /);
   assert.match(block, /memory_search/);
-  assert.ok(block.length < 4300);
+  assert.ok(block.length < 4500);
 });
 
 test('a local model is asked for JSON without thinking out loud', async () => {

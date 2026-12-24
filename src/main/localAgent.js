@@ -3,6 +3,7 @@
 // to Claude Code (which uses your Claude subscription).
 import { z } from 'zod';
 import { VOICE_PROMPT, ASKS_ITSELF } from './agent.js';
+import { localHistory, newChat } from './chats.js';
 
 const MAX_STEPS = 10;
 
@@ -20,17 +21,17 @@ export async function listOllamaModels(baseUrl) {
 export class LocalAgent {
   // computerTools: SDK tool definitions ({name, description, inputSchema, handler}).
   // delegate: async (task, signal) => final text from Claude Code.
-  constructor(cfg, { model, computerTools, askApproval, delegate, getContext }) {
+  constructor(cfg, { id = 'local', model, computerTools, askApproval, delegate, getContext }) {
     this.cfg = cfg;
     this.getContext = getContext || (() => ({ cwd: cfg.claude.workspace, prompt: '' }));
+    this.id = id;
     this.model = model;
     this.computerTools = computerTools;
     this.askApproval = askApproval;
     this.delegate = delegate;
-    this.history = [];
+    this.own = newChat(); // used when getContext gives no chat
     this.abort = null;
     this.caps = null;
-    this.sessionAllow = new Set();
   }
 
   get busy() {
@@ -38,8 +39,7 @@ export class LocalAgent {
   }
 
   newConversation() {
-    this.history = [];
-    this.sessionAllow.clear();
+    this.own = newChat();
   }
 
   stop() {
@@ -88,7 +88,7 @@ export class LocalAgent {
     return defs;
   }
 
-  async #runTool(name, args, signal, h) {
+  async #runTool(name, args, signal, h, chat) {
     h.onTool?.({ name: name === 'claude_code' ? 'claude_code' : `mcp__cortex__${name}`, input: args });
     if (name === 'claude_code') {
       // Claude Code works in the current project folder and sees the same memory.
@@ -99,9 +99,9 @@ export class LocalAgent {
 
     const fullName = `mcp__cortex__${name}`;
     const c = this.cfg.claude;
-    if (!(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || ASKS_ITSELF.has(fullName) || this.sessionAllow.has(fullName))) {
+    if (!(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || ASKS_ITSELF.has(fullName) || chat.allow.has(fullName))) {
       const answer = await this.askApproval({ toolName: fullName, input: args }, signal);
-      if (answer === 'always') this.sessionAllow.add(fullName);
+      if (answer === 'always') chat.allow.add(fullName);
       if (answer !== 'allow' && answer !== 'always') return { text: 'The user declined this action.' };
     }
     const parsed = z.object(tool.inputSchema).safeParse(args || {});
@@ -142,17 +142,19 @@ export class LocalAgent {
     const abort = new AbortController();
     this.abort = abort;
     let full = '';
+    const chat = this.getContext().chat || this.own; // stays this one, even if a tool opens another project meanwhile
+    const history = localHistory(chat, this.id);
     try {
       const caps = await this.#capabilities();
       const useTools = caps.has('tools');
       const vision = caps.has('vision');
-      this.history.push({ role: 'user', content: text });
+      history.push({ role: 'user', content: text });
 
       for (let step = 0; step < MAX_STEPS; step++) {
         const messages = [
           { role: 'system', content: `${VOICE_PROMPT}\n${this.getContext().prompt}\nYou are running on the local open-source model "${this.model}".` +
             (useTools ? ' Use the claude_code tool for complex tasks.' : ' You have no tools in this mode.') },
-          ...this.history,
+          ...history,
         ];
         const res = await fetch(`${this.baseUrl}/api/chat`, {
           method: 'POST',
@@ -193,7 +195,7 @@ export class LocalAgent {
           }
         }
 
-        this.history.push({ role: 'assistant', content, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) });
+        history.push({ role: 'assistant', content, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) });
         if (!toolCalls.length) break;
 
         const shots = [];
@@ -205,16 +207,16 @@ export class LocalAgent {
           }
           let out;
           try {
-            out = await this.#runTool(name, args, abort.signal, h);
+            out = await this.#runTool(name, args, abort.signal, h, chat);
           } catch (err) {
             if (abort.signal.aborted) throw err;
             out = { text: `Error: ${err.message}` };
           }
           if (out.images?.length) shots.push(...out.images);
-          this.history.push({ role: 'tool', tool_name: name, content: out.text });
+          history.push({ role: 'tool', tool_name: name, content: out.text });
         }
         if (shots.length) {
-          this.history.push(vision
+          history.push(vision
             ? { role: 'user', content: 'Here is the screenshot you just took.', images: shots.slice(-1) }
             : { role: 'user', content: 'You took a screenshot, but this model cannot see images. Use the claude_code tool for tasks that need to see the screen.' });
         }

@@ -225,7 +225,7 @@ const PAGES = {
       if (projectId !== 'new' && !S.projects.some((p) => p.id === projectId)) projectId = S.project || S.projects[0]?.id || 'new';
       const go = async (id) => { await flush(); projectId = id; render(); };
       return [
-        head('Projects', 'Each project is a folder with its own instructions, memory and notes. Cortex works inside the one that is open.'),
+        head('Projects', 'Each project has its own memory, conversations, files and instructions. None of them are used in another project.'),
         h('div.split', {},
           h('div.picks', {},
             h('button.btn', { k: 'new', onclick: () => go('new') }, 'New project'),
@@ -250,7 +250,7 @@ const PAGES = {
       const input = h('input', { type: 'text', id: 'fact', k: 'fact', dir: 'auto', maxLength: 400, placeholder: 'Something Cortex should always remember', 'aria-label': 'New memory' });
       const project = S.projects.find((p) => p.id === S.project);
       return [
-        head('Memory', 'What Cortex remembers about you in every conversation, whichever model you use.'),
+        head('Memory', 'What Cortex remembers about you, whichever model you use. While a project is open, new things are saved only in that project.'),
         h('div.list', {}, setToggle('memory.auto', 'Remember by itself', 'After you talk, Cortex saves what matters for later. It is told to skip passwords and codes.')),
         h('h2', {}, 'About you'),
         h('form.line.add', { onsubmit: (e) => { e.preventDefault(); if (input.value.trim()) apply('addMemory', input.value); } },
@@ -379,10 +379,46 @@ function projectDetail(p) {
   const open = p.id === S.project;
   const name = autosave(h('input', { type: 'text', id: 'p-name', dir: 'auto', maxLength: 80, value: p.name }), (v) => call('updateProject', p.id, { name: v }));
   const about = autosave(h('textarea.big', { id: 'p-about', dir: 'auto', rows: 2, value: p.description || '' }), (v) => call('updateProject', p.id, { description: v }));
-  const ins = autosave(h('textarea.big', { id: 'p-ins', dir: 'auto', rows: 14, disabled: true }), (v) => call('writeProject', p.id, v));
-  call('readProject', p.id).then((text) => {
-    ins.value = text;
+  const add = h('input', { type: 'text', id: 'p-fact', dir: 'auto', maxLength: 400, placeholder: 'Something to remember only in this project', 'aria-label': 'New project memory' });
+  const lists = h('div');
+  const cross = (label, onclick) => h('button.icon-btn.remove', { type: 'button', title: label, 'aria-label': label, onclick }, icon('<path d="m6 6 8 8m0-8-8 8"/>'));
+  // Drawn again after each change, without touching the text being written above.
+  const draw = (d) => lists.replaceChildren(
+    h('div.field-label', {}, 'Files. Every model can use them in this project.'),
+    h('div.list', {}, d.files.length ? d.files.map((f) => row(f, '', cross(`Remove ${f}`, () => change('Moved to the Recycle Bin', 'removeFile', p.id, f)))) : h('div.empty', {}, 'No files yet.')),
+    h('div.line', {}, h('button.btn', { type: 'button', onclick: () => change('Saved', 'addFiles', p.id) }, 'Add files…')),
+    h('div.field-label', {}, 'Memory. Only for this project.'),
+    h('form.line.add', { onsubmit: (e) => { e.preventDefault(); if (add.value.trim()) { change('Saved', 'addProjectMemory', p.id, add.value); add.value = ''; } } },
+      add, h('button.btn', { type: 'submit' }, 'Add')),
+    h('div.list', {}, d.memory.length ? d.memory.toReversed().map((line) => {
+      const [, date, fact] = /^(?:\[([^\]]+)\]\s*)?(.*)$/.exec(line);
+      return row(fact, date, cross(`Forget: ${fact}`, () => change('Forgotten', 'removeProjectMemory', p.id, line)));
+    }) : h('div.empty', {}, 'Nothing yet.')),
+    h('div.field-label', {}, 'Conversations'),
+    h('div.list', {}, d.chats.length ? d.chats.map((c) => {
+      const r = row(c.title, new Date(c.updated).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }),
+        c.id === d.chat ? h('span.tag', {}, 'Open') : h('button.btn', { type: 'button', 'aria-label': `Continue: ${c.title}`, onclick: async () => { await flush(); apply('openChat', p.id, c.id); } }, 'Continue'));
+      const ask = () => {
+        const bar = confirmBar('Delete this conversation? This can’t be undone.', 'Delete', () => change('Deleted', 'removeChat', p.id, c.id), () => bar.remove());
+        if (!r.nextElementSibling?.matches('.confirm')) r.after(bar);
+      };
+      r.append(cross(`Delete: ${c.title}`, ask));
+      return r;
+    }) : h('div.empty', {}, 'No conversations yet.')));
+  const change = async (done, op, ...args) => {
+    try {
+      await call(op, ...args);
+      draw(await call('readProject', p.id));
+      toast(done);
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+  const ins = autosave(h('textarea.big', { id: 'p-ins', dir: 'auto', rows: 10, disabled: true }), (v) => call('writeProject', p.id, v));
+  call('readProject', p.id).then((d) => {
+    ins.value = d.instructions;
     ins.disabled = false;
+    draw(d);
   }, (err) => toast(err.message));
 
   const askDelete = (e) => {
@@ -396,7 +432,8 @@ function projectDetail(p) {
   const box = h('div.detail', {},
     h('label.field-label', { htmlFor: name.id }, 'Name'), name,
     h('label.field-label', { htmlFor: about.id }, 'Description'), about,
-    h('label.field-label', { htmlFor: ins.id }, 'Project instructions (CLAUDE.md). Claude reads them when this project is open.'), ins,
+    h('label.field-label', { htmlFor: ins.id }, 'Project instructions (CLAUDE.md). Every model follows them when this project is open.'), ins,
+    lists,
     h('div.line', {},
       h(open ? 'button.btn' : 'button.btn.main', { k: 'p-open', onclick: async () => { await flush(); apply('openProject', open ? null : p.id); } }, open ? 'Close project' : 'Open project'),
       h('button.btn', { onclick: () => call('folder', p.id) }, 'Show in Explorer'),

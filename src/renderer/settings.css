@@ -107,6 +107,8 @@ kbd { padding: 2px 8px; font: inherit; font-size: 13px; color: var(--p-accent); 
 .field-label { display: block; margin-block: 18px 6px; font-size: 13px; color: var(--p-muted); }
 .field-label:first-child { margin-top: 0; }
 .detail .line { margin-top: 18px; flex-wrap: wrap; }
+.detail .line.add { flex-wrap: nowrap; margin-top: 0; }
+.detail textarea + div > .field-label:first-child { margin-top: 18px; }
 .detail .confirm { margin: 18px -20px -20px; }
 .spacer { flex: 1; }
 
