@@ -17,7 +17,7 @@ How to reply:
 - For risky or irreversible actions (deleting files, sending messages, buying things), say what you are
   about to do; the user will be asked to approve. control_computer asks by itself.
 - You have Claude Code's tools (files, terminal, web) plus the mcp__cortex__* tools to see and control the screen,
-  and sub-agents you can delegate to with the Agent tool.
+  and your own agents, which you manage with use_agent. Prefer them to the built-in sub-agents.
 - You have long-term memory (memory_save / memory_search / memory_forget). Save lasting facts about the user and
   their projects without being asked; never save passwords or secrets.
 - The user organises work into projects (project_create / project_open / project_list). When they start something
@@ -35,12 +35,14 @@ export function claudeEnv(cfg) {
 }
 
 // Tools that ask for approval themselves.
-export const ASKS_ITSELF = new Set(['mcp__cortex__control_computer']);
+export const ASKS_ITSELF = new Set(['mcp__cortex__control_computer', 'mcp__cortex__use_agent']);
 
 export class CortexAgent {
   // getContext() -> { cwd, prompt }: the current project folder and the memory/project text for the instructions.
-  constructor(cfg, { cortexServer, askApproval, getContext }) {
+  // sessionOptions(): only for the agents Cortex manages (agents.js), instead of Cortex's own instructions, model and tools.
+  constructor(cfg, { cortexServer, askApproval, getContext, sessionOptions }) {
     this.cfg = cfg;
+    this.sessionOptions = sessionOptions;
     this.cortexServer = cortexServer;
     this.askApproval = askApproval;
     this.getContext = getContext || (() => ({ cwd: cfg.claude.workspace, prompt: '' }));
@@ -112,27 +114,31 @@ export class CortexAgent {
     return null;
   }
 
-  // Runs one task to completion and returns Claude's final text (used when an
-  // open-source model hands a job to Claude Code).
-  runTask(task, signal) {
-    return new Promise((resolve, reject) => {
-      signal?.addEventListener('abort', () => this.stop());
-      this.send(task, {
-        onDone: (r) => resolve(r.text || '(no answer)'),
-        onError: reject,
+  // Runs one task to completion and returns the last thing Claude wrote (used for the agents Cortex manages).
+  async runTask(task, signal, onTool) {
+    const stop = () => this.stop();
+    signal?.addEventListener('abort', stop);
+    try {
+      return await new Promise((resolve, reject) => {
+        this.send(task, { onTool, onDone: (r) => resolve(r.last || r.text || '(no answer)'), onError: reject });
       });
-    });
+    } finally {
+      signal?.removeEventListener('abort', stop);
+    }
   }
 
-  // Sends one user message. Handlers: onText(delta), onTool({name, input}), onDone({text, aborted}), onError(err).
+  // Sends one user message. Handlers: onText(delta), onTool({name, input}), onDone({text, last, aborted}), onError(err).
   // Each call gets its own handlers, so a stopped request can never leak into the next one.
   async send(text, h = {}) {
     if (this.busy) this.stop();
     const abort = new AbortController();
     this.abort = abort;
     const c = this.cfg.claude;
-    const ctx = this.getContext();
+    const own = this.sessionOptions?.();
+    const ctx = { ...this.getContext() };
+    if (own?.cwd) ctx.cwd = own.cwd;
     let full = '';
+    let last = ''; // Claude's final answer, without what it wrote on the way
     let sawDelta = false;
     const before = this.notes.splice(0).map((n) => `[Meanwhile, without you: ${n}]\n`).join('');
 
@@ -142,16 +148,17 @@ export class CortexAgent {
         options: {
           abortController: abort,
           cwd: ctx.cwd,
-          model: this.model || c.model,
-          effort: c.effort,
+          model: own?.model || this.model || c.model,
+          effort: own?.effort || c.effort,
           resume: this.sessions.get(ctx.cwd) || undefined,
           includePartialMessages: true,
           permissionMode: 'default',
           canUseTool: (name, input, opts) => this.#canUseTool(name, input, opts),
-          systemPrompt: { type: 'preset', preset: 'claude_code', append: `${VOICE_PROMPT}\n${ctx.prompt}` },
+          systemPrompt: { type: 'preset', preset: 'claude_code', append: `${own?.append || VOICE_PROMPT}\n${ctx.prompt}` },
           settingSources: ['user', 'project'],
-          mcpServers: { cortex: this.cortexServer, ...c.mcpServers },
-          agents: c.agents,
+          mcpServers: { cortex: own?.cortexServer || this.cortexServer, ...(own?.connections === false ? {} : c.mcpServers) },
+          ...(own?.connections === false ? { strictMcpConfig: true } : {}), // also none from the user's or the folder's own settings
+          ...(own?.tools ? { tools: own.tools } : { agents: c.agents }),
           env: claudeEnv(this.cfg),
         },
       });
@@ -187,9 +194,10 @@ export class CortexAgent {
             const why = msg.errors?.join('; ') || msg.subtype;
             throw new Error(`Claude stopped: ${why}`);
           }
+          last = msg.result || '';
         }
       }
-      h.onDone?.({ text: full });
+      h.onDone?.({ text: full, last });
     } catch (err) {
       if (abort.signal.aborted) h.onDone?.({ text: full, aborted: true });
       else h.onError?.(err);

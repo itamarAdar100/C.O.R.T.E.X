@@ -11,7 +11,7 @@ export class LiveVoice {
     this.status = 'closed';
     this.mic = null;
     this.micSeq = 0;
-    this.working = false; // a tool or Claude Code is running
+    this.working = false; // a tool or an agent is running
     this.awaiting = false; // you finished and Gemini hasn't answered yet
     this.sources = new Set();
     this.playAt = 0;
@@ -143,8 +143,8 @@ export class LiveVoice {
       case 'awaiting': this.awaiting = true; break; // a typed message is on its way
       case 'working': this.working = e.on; break;
       case 'tool': this.view.addTool(e.name, e.detail); return;
-      case 'claude':
-        this.view.addTool('Claude Code', 'answer:');
+      case 'report':
+        this.view.addTool(e.agent, 'answer:');
         this.view.addEl('msg cortex', this.view.renderMarkdown(e.text));
         return;
       case 'error':
