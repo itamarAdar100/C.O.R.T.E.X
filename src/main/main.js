@@ -14,6 +14,7 @@ import { CursorWindow } from './cursorWindow.js';
 import { WinInput } from './winInput.js';
 import { MemoryStore, memoryTools } from './memory.js';
 import { AgentTeam } from './agents.js';
+import { ModelBridge } from './modelBridge.js';
 import { MemoryKeeper } from './memoryKeeper.js';
 import { ProjectManager, projectTools, parseProjectCommand, parseRemember } from './projects.js';
 import { SettingsWindow, instructionsBlock, parseSettingsCommand } from './settings.js';
@@ -603,10 +604,13 @@ app.whenReady().then(() => {
   const getContext = (modelId) => ({
     cwd: projects.active?.dir || cfg.claude.workspace,
     prompt: memory.promptBlock() + projects.promptBlock()
-      + (modelId ? team.promptBlock({ handsOn: brains.active.type === 'claude' }) : '')
+      + (modelId ? team.promptBlock({ handsOn: brains.handsOn }) : '')
       + instructionsBlock(cfg.instructions, modelId),
   });
+  const bridge = new ModelBridge(cfg);
   team = new AgentTeam(cfg, {
+    bridge,
+    models: () => brains.forAgents,
     tools: ownTools,
     askApproval,
     getContext: () => getContext(),
@@ -622,7 +626,7 @@ app.whenReady().then(() => {
       'Cortex tools: control_computer does whole jobs on the screen, screenshot looks at it; long-term memory; projects; use_agent gives a task to one of your agents.',
     tools,
   });
-  brains = new Brains(cfg, { tools, cortexServer, askApproval, getContext, onLive, switchModel: switchFromLive, team });
+  brains = new Brains(cfg, { tools, cortexServer, askApproval, getContext, onLive, switchModel: switchFromLive, team, bridge });
   brains.refresh();
   keeper = new MemoryKeeper(cfg, {
     memory,
@@ -635,7 +639,7 @@ app.whenReady().then(() => {
     electron: { BrowserWindow, ipcMain, shell },
     dataDir: app.getPath('userData'),
     bounds: () => screen.getDisplayMatching(win.getBounds()).bounds,
-    cfg, appDir: APP_DIR, brains, projects, memory, pilot, team, openProject, interrupt, startsWithWindows,
+    cfg, appDir: APP_DIR, brains, projects, memory, pilot, team, bridge, openProject, interrupt, startsWithWindows,
     setBrain,
     onOpen: () => setPanel(false),
     onChange: () => { send('config:changed'); send('brain:changed', brains.info()); },

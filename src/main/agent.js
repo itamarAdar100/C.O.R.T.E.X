@@ -31,16 +31,23 @@ export function claudeEnv(cfg) {
   env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
   env.MCP_TOOL_TIMEOUT = '3600000'; // a job on the screen, or waiting for your OK, can take longer than the usual minute
   if (!cfg.claude.useApiKey) delete env.ANTHROPIC_API_KEY;
+  for (const name of Object.keys(env)) if (/^CUSTOM_\w+_API_KEY$/i.test(name)) delete env[name]; // only modelBridge.js needs these
   return env;
 }
 
 // Tools that ask for approval themselves.
 export const ASKS_ITSELF = new Set(['mcp__cortex__control_computer', 'mcp__cortex__use_agent']);
 
+// What Claude Code gets on a model that isn't Claude: its own web search and helpers only work on Claude.
+export const PLAIN_TOOLS = ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell', 'TaskOutput', 'TaskStop', 'WebFetch'];
+export const isClaude = (m) => m.type === 'claude' || m.service === 'anthropic';
+
 export class CortexAgent {
   // getContext() -> { cwd, prompt }: the current project folder and the memory/project text for the instructions.
   // sessionOptions(): only for the agents Cortex manages (agents.js), instead of Cortex's own instructions, model and tools.
-  constructor(cfg, { cortexServer, askApproval, getContext, sessionOptions }) {
+  // bridge: runs Claude Code on models that need it (modelBridge.js).
+  constructor(cfg, { cortexServer, askApproval, getContext, sessionOptions, bridge }) {
+    this.bridge = bridge;
     this.cfg = cfg;
     this.sessionOptions = sessionOptions;
     this.cortexServer = cortexServer;
@@ -143,23 +150,32 @@ export class CortexAgent {
     const before = this.notes.splice(0).map((n) => `[Meanwhile, without you: ${n}]\n`).join('');
 
     try {
+      // A model of your own or a local one: { type: 'custom' | 'ollama', … }.
+      const other = own?.other && await this.bridge.open(own.other);
+      if (abort.signal.aborted) return h.onDone?.({ text: '', aborted: true });
+      const foreign = !!own?.other && !isClaude(own.other);
+      const instructions = `${own?.append || VOICE_PROMPT}\n${ctx.prompt}`;
+      const tools = foreign ? (own.tools || PLAIN_TOOLS).filter((t) => PLAIN_TOOLS.includes(t)) : own?.tools;
       const q = query({
         prompt: before + text,
         options: {
           abortController: abort,
           cwd: ctx.cwd,
-          model: own?.model || this.model || c.model,
-          effort: own?.effort || c.effort,
+          model: other?.model || own?.model || this.model || c.model,
+          ...(foreign ? {} : { effort: own?.effort || c.effort }),
           resume: this.sessions.get(ctx.cwd) || undefined,
           includePartialMessages: true,
           permissionMode: 'default',
           canUseTool: (name, input, opts) => this.#canUseTool(name, input, opts),
-          systemPrompt: { type: 'preset', preset: 'claude_code', append: `${own?.append || VOICE_PROMPT}\n${ctx.prompt}` },
+          // Claude Code's own instructions are long and written for Claude.
+          systemPrompt: foreign
+            ? `${instructions}\nYou work on ${process.platform === 'win32' ? 'Windows' : process.platform} with real tools for files and commands. Your working folder is ${ctx.cwd}. Use absolute paths, and read a file before you change it.`
+            : { type: 'preset', preset: 'claude_code', append: instructions },
           settingSources: ['user', 'project'],
           mcpServers: { cortex: own?.cortexServer || this.cortexServer, ...(own?.connections === false ? {} : c.mcpServers) },
           ...(own?.connections === false ? { strictMcpConfig: true } : {}), // also none from the user's or the folder's own settings
-          ...(own?.tools ? { tools: own.tools } : { agents: c.agents }),
-          env: claudeEnv(this.cfg),
+          ...(tools ? { tools } : { agents: c.agents }),
+          env: { ...claudeEnv(this.cfg), ...other?.env },
         },
       });
 

@@ -152,10 +152,56 @@ function modelRow(m) {
   const needsKey = m.type === 'live' && !S.keys.gemini;
   return h('div.item', {},
     h('input.check', { type: 'checkbox', id, k: id, checked: m.on, disabled: active, onchange: (e) => apply('model', m.id, e.target.checked) }),
-    h('label.text', { htmlFor: id }, h('div.name', {}, m.label), m.model !== m.label && h('div.note', {}, m.model)),
+    h('label.text', { htmlFor: id }, h('div.name', {}, m.label), (m.service || m.model !== m.label) && h('div.note', {}, m.service || m.model)),
     needsKey && h('span.tag.warn', {}, 'Needs a key'),
     active && h('span.tag', {}, 'In use'),
+    m.type === 'custom' && h('button.btn.danger', { k: `rm-${m.id}`, 'aria-label': `Remove ${m.label}`, onclick: (e) => askRemoveModel(e.target, m) }, 'Remove'),
     !active && !needsKey && h('button.btn', { k: `use-${m.id}`, 'aria-label': `Use ${m.label}`, onclick: () => apply('use', m.id) }, 'Use'));
+}
+
+function askRemoveModel(button, m) {
+  const item = button.closest('.item');
+  if (item.nextSibling?.classList?.contains('confirm')) return;
+  const users = S.agents.filter((a) => a.choice === m.id).map((a) => a.name);
+  item.after(confirmBar(`Remove ${m.label} and its key?${users.length ? ` Cortex will pick a model for ${users.join(', ')} instead.` : ''}`, 'Remove', () => apply('removeModel', m.id), render));
+}
+
+// Adding a model by its name and key. The service is asked for only when they don't tell.
+function addModel() {
+  const name = h('input', { type: 'text', id: 'cm-name', maxLength: 120, placeholder: 'For example gpt-5-mini', autocomplete: 'off', spellcheck: false });
+  const key = h('input', { type: 'password', id: 'cm-key', placeholder: 'Paste the key here', autocomplete: 'off', spellcheck: false });
+  const url = h('input', { type: 'text', id: 'cm-url', placeholder: 'https://api.example.com/v1', autocomplete: 'off', spellcheck: false });
+  const address = h('div.more', { hidden: true }, h('label.field-label', { htmlFor: url.id }, 'Its address (it has to offer an OpenAI-compatible API)'), url);
+  const services = [['', 'Work it out from the name and key'], ...S.services, ['other', 'Another service…']];
+  const service = h('select.ctx-select.select', { id: 'cm-service', onchange: () => { address.hidden = services[service.selectedIndex][0] !== 'other'; } }, services.map(([, label]) => h('option', {}, label)));
+  const message = h('p.msg-line', { role: 'status' });
+  const say = (text, bad) => {
+    message.textContent = text;
+    message.classList.toggle('bad', bad);
+  };
+  const button = h('button.btn.main', { type: 'submit' }, 'Add model');
+  const submit = async (e) => {
+    e.preventDefault();
+    button.disabled = true;
+    say('Trying the model…', false);
+    try {
+      const r = await call('addModel', { name: name.value, key: key.value, service: services[service.selectedIndex][0], url: url.value });
+      if (!r.ask) {
+        render();
+        return toast(r.message);
+      }
+      say('Which service is this key from? Pick it above.', true);
+      service.focus();
+    } catch (err) {
+      say(err.message, true);
+    }
+    button.disabled = false;
+    return undefined;
+  };
+  return h('form.detail', { onsubmit: submit },
+    labelled('Model name', name), labelled('API key', key), labelled('Service', service), address, message,
+    h('div.line', {}, button),
+    h('p.help', {}, 'The key stays on this PC. Its service may charge you for what you use.'));
 }
 
 const PAGES = {
@@ -167,7 +213,7 @@ const PAGES = {
       return [
         head('Models', 'Check the models you want to switch between. They appear in the panel’s model list and when you say “switch to …”.'),
         h('h2', {}, 'Claude and Gemini'),
-        h('div.list', {}, S.models.filter((m) => m.type !== 'ollama').flatMap((m) => [
+        h('div.list', {}, S.models.filter((m) => m.type !== 'ollama' && m.type !== 'custom').flatMap((m) => [
           modelRow(m),
           m.type === 'live' && keyBox('div.sub', 'gemini', {
             title: 'Gemini API key',
@@ -175,6 +221,9 @@ const PAGES = {
             note: 'It opens in your browser. On the free tier, Google may use your conversations to improve its products.',
           }),
         ])),
+        h('h2', {}, 'Your own models'),
+        S.models.some((m) => m.type === 'custom') && h('div.list.add', {}, S.models.filter((m) => m.type === 'custom').map(modelRow)),
+        addModel(),
         h('h2', {}, 'On this computer'),
         h('div.list', {}, local.length ? local.map(modelRow) : h('div.empty', {}, 'No local models found.')),
         h('p.help', {}, S.ollama ? 'These run in Ollama, free and private. ' : 'Ollama is not running, so this list may be incomplete. ',
@@ -252,7 +301,7 @@ const PAGES = {
             S.agents.map((a) => h('button.pick', { k: `a-${a.id}`, 'aria-current': a.id === agentId, onclick: () => go(a.id) },
               h('span', { dir: 'auto' }, a.name), a.fixed && h('span.tag', {}, 'Default')))),
           agentId === 'new' ? newAgent() : agentDetail(S.agents.find((a) => a.id === agentId))),
-        h('p.help', {}, 'Agents run on Claude Code, with your Claude subscription. They ask before changing files or running commands, unless you turned that off in Computer control.'),
+        h('p.help', {}, 'Agents on a Claude model use your Claude subscription. Add other models in Models. Agents ask before changing files or running commands, unless you turned that off in Computer control.'),
       ];
     },
   },
@@ -385,19 +434,29 @@ function agentFields(a) {
     description: h('textarea.big', { id: 'a-about', dir: 'auto', rows: 2, maxLength: limit.description, value: a?.description || '',
       placeholder: 'What is it for? Cortex picks agents by this.' }),
     notes: h('textarea.big', { id: 'a-notes', dir: 'auto', rows: 9, maxLength: limit.notes, value: a?.notes || '',
-      placeholder: 'How should it work? For example: only read files, never change them. Work in Documents\\Invoices. Always answer with a table. Use the fastest model.' }),
+      placeholder: 'How should it work? For example: only read files, never change them. Work in Documents\\Invoices. Always answer with a table.' }),
   };
+}
+
+// '' = Cortex picks.
+function agentModel(value, onchange) {
+  const kind = { claude: '', ollama: ' (on this PC)', custom: ' (your own)' };
+  const options = [['', 'Cortex picks'], ...S.agentModels.map((m) => [m.id, m.label + kind[m.type]])];
+  if (value && !options.some(([id]) => id === value)) options.push([value, `${value} (not available)`]);
+  return h('select.ctx-select.select', { id: 'a-model', onchange: (e) => onchange?.(options[e.target.selectedIndex][0]) },
+    options.map(([id, label]) => h('option', { value: id, selected: id === value }, label)));
 }
 
 const labelled = (label, el) => [h('label.field-label', { htmlFor: el.id }, label), el];
 
 function newAgent() {
   const f = agentFields();
+  const model = agentModel('');
   const message = h('p.msg-line.bad', { role: 'status' });
   const submit = async (e) => {
     e.preventDefault();
     try {
-      agentId = await call('createAgent', { name: f.name.value, description: f.description.value, notes: f.notes.value });
+      agentId = await call('createAgent', { name: f.name.value, description: f.description.value, notes: f.notes.value, model: model.value });
       render();
       toast('Agent created');
     } catch (err) {
@@ -405,7 +464,7 @@ function newAgent() {
     }
   };
   return h('form.detail', { onsubmit: submit },
-    labelled('Name', f.name), labelled('Description', f.description), labelled(NOTES_LABEL, f.notes), message,
+    labelled('Name', f.name), labelled('Description', f.description), labelled('Model', model), labelled(NOTES_LABEL, f.notes), message,
     h('div.line', {}, h('button.btn.main', { type: 'submit' }, 'Create agent')));
 }
 
@@ -427,13 +486,21 @@ function agentSetup(a) {
   return box(
     h('p', { dir: 'auto' }, a.summary || 'Claude Code with all of its tools.'),
     a.problems.map((p) => h('p.warn', { dir: 'auto' }, p)),
-    h('p.help', {}, `${a.model}, ${a.effort} thinking. ${all ? 'Can use everything Cortex can.' : `Can ${can.join(', ') || 'only write answers'}.`}`,
+    h('p.help', {}, `${a.model ? `${a.model}${a.effort && `, ${a.effort} thinking`}. ` : ''}${all ? 'Can use everything Cortex can.' : `Can ${can.join(', ') || 'only write answers'}.`}`,
       a.folder && ' Works in ', a.folder && h('bdi', {}, a.folder), a.folder && '.'));
 }
 
 function agentDetail(a) {
   const f = agentFields(a);
   for (const [key, el] of Object.entries(f)) autosave(el, (v) => call('updateAgent', a.id, { [key]: v }));
+  const model = agentModel(a.choice, async (v) => {
+    try {
+      await call('updateAgent', a.id, { model: v });
+      toast('Saved');
+    } catch (err) {
+      toast(err.message);
+    }
+  });
   const askDelete = (e) => {
     const button = e.target;
     button.disabled = true;
@@ -443,7 +510,7 @@ function agentDetail(a) {
     bar.scrollIntoView({ block: 'nearest' });
   };
   const box = h('div.detail', {},
-    labelled('Name', f.name), labelled('Description', f.description), labelled(NOTES_LABEL, f.notes),
+    labelled('Name', f.name), labelled('Description', f.description), labelled('Model', model), labelled(NOTES_LABEL, f.notes),
     h('div.field-label', {}, 'How it is set up'), agentSetup(a),
     !a.fixed && h('div.line', {}, h('span.spacer'), h('button.btn.danger', { onclick: askDelete }, 'Delete')));
   return box;
@@ -515,7 +582,7 @@ function render() {
   $('nav').replaceChildren(...Object.entries(PAGES).map(([id, p]) =>
     h('button', { k: `nav-${id}`, 'aria-current': id === section && 'page', onclick: () => show(id) }, icon(p.icon), p.label)));
   page.classList.toggle('wide', !!PAGES[section].wide);
-  page.replaceChildren(...PAGES[section].draw().flat());
+  page.replaceChildren(...PAGES[section].draw().flat().filter(Boolean));
   page.scrollTop = top;
   if (focus) document.querySelector(`[data-k="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
 }
