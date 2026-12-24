@@ -91,6 +91,7 @@ export const DEFAULTS = {
     approval: 'task',
     cursorSpeed: 'balanced', // the orange cursor: 'fast' | 'balanced' | 'calm'
     shotWidth: 1366, // screenshot width; larger is sharper and slower
+    elements: true, // also read the real buttons and fields from Windows; false = work from pictures only
   },
 
   claude: {
