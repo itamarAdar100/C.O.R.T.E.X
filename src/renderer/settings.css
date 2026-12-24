@@ -108,6 +108,7 @@ kbd { padding: 2px 8px; font: inherit; font-size: 13px; color: var(--p-accent); 
 .field-label:first-child { margin-top: 0; }
 .detail .line { margin-top: 18px; flex-wrap: wrap; }
 .detail .confirm { margin: 18px -20px -20px; }
+.more { margin-top: 18px; }
 .setup { padding: 12px 14px; border: 1px solid var(--p-line-strong); border-radius: 8px; user-select: text; overflow-wrap: anywhere; }
 .setup p { margin: 0; }
 .setup p + p { margin-top: 8px; }

@@ -119,3 +119,24 @@ test('use_agent finds the agent and returns its report; one job at a time each; 
   assert.equal(await third, 'Stopped by the user.');
   assert.equal(jobs.length, 2);
 });
+
+test('each agent has its own model, or Cortex picks one', async () => {
+  const { team, asked, cfg } = setup({ setup: { model: 'haiku' } });
+  const id = team.save(null, { ...NEW, model: 'sonnet' });
+  await team.setUp(id);
+  assert.match(asked[0].prompt, /user chose the model Claude Sonnet/);
+  assert.equal(team.sessionOptions(id).model, 'claude-sonnet-5-6');
+  team.save(id, { model: '' });
+  await team.setUp(id);
+  assert.equal(team.sessionOptions(id).model, 'claude-haiku-5-5');
+  assert.throws(() => team.save(id, { model: 'nope' }), /gone/);
+  const own = { id: 'custom_1', label: 'gpt-x', type: 'custom', model: 'gpt-x', service: 'openai' };
+  cfg.customModels = [own];
+  team.save('coder', { model: 'custom_1' });
+  assert.equal(team.sessionOptions('coder').other, own);
+  cfg.customModels = [];
+  assert.match(team.state()[0].problems[0], /not available/);
+  await assert.rejects(team.run('coder', 'x'), /not available/);
+  team.forgetModel('custom_1');
+  assert.equal(team.state()[0].choice, '');
+});

@@ -24,6 +24,7 @@ function setup() {
     projects: { active: null, list: () => [] },
     memory: { read: () => [] },
     startsWithWindows: { get: () => false },
+    bridge: { check: async (_m, key) => (key.includes('bad') ? { ok: false, message: 'refused' } : { ok: true, message: 'ready' }) },
     pilot: { restart: () => calls.push('restart') },
     onChange: () => {},
     setBrain: (id) => { brains.active = brains.all.find((m) => m.id === id); },
@@ -106,4 +107,25 @@ test('a broken config.json is kept aside', () => {
 test('settings commands, and requests that mean the Windows settings', () => {
   for (const t of ['/settings', 'Open Cortex settings.', 'open your settings', 'תפתח את ההגדרות של קורטקס', 'פתח את ההגדרות שלך']) assert.ok(parseSettingsCommand(t), t);
   for (const t of ['open settings', 'תפתח את ההגדרות', 'open the Chrome settings']) assert.ok(!parseSettingsCommand(t), t);
+});
+
+test('adding a model: the key goes to .env only, and removing it takes everything away', async () => {
+  const { s, dir, cfg, brains, file } = setup();
+  const env = () => fs.readFileSync(path.join(dir, '.env'), 'utf8');
+  assert.deepEqual(await s.ops.addModel({ name: 'mystery', key: FAKE_KEY }), { ask: true });
+  await assert.rejects(s.ops.addModel({ name: 'gpt-x', key: 'bad-key-000' }), /refused/);
+  await assert.rejects(s.ops.addModel({ name: 'gpt-x' }), /Paste the API key/);
+  assert.equal(cfg.customModels.length, 0);
+  await s.ops.addModel({ name: 'gpt-x', key: FAKE_KEY });
+  const [{ id }] = file().customModels;
+  assert.ok(env().includes(FAKE_KEY));
+  assert.ok(!JSON.stringify([file(), s.state()]).includes(FAKE_KEY));
+  assert.ok(s.state().agentModels.some((m) => m.id === id));
+  s.ops.updateAgent('coder', { model: id });
+  s.ops.use(id);
+  assert.throws(() => s.ops.removeModel(id), /Switch to another model/);
+  s.ops.use('claude');
+  s.ops.removeModel(id);
+  assert.equal(env().trim(), '');
+  assert.deepEqual([file().customModels, s.state().agents[0].choice, cfg.keys[id]], [[], '', undefined]);
 });

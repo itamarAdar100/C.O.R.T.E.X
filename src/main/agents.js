@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
-import { CortexAgent } from './agent.js';
+import { CortexAgent, isClaude } from './agent.js';
 import { DEFAULTS, saveTopLevel } from './config.js';
 
 export const CODER = DEFAULTS.agents[0];
@@ -33,14 +33,16 @@ hands tasks to. From the user's name, description and notes, write the agent's s
 - prompt: the agent's instructions, in English, addressed to it ("You ..."). Cover everything in the notes; add nothing the notes don't imply.
 - whenToUse: one sentence in English on which tasks belong to this agent, so that Cortex can pick it by itself.
 - summary: one or two short sentences for the user, in the language of the notes, on how the agent is now set up.
-- model: only if the notes ask for a certain model, or for speed or strength; otherwise "".
+- model: the id of the model that suits the agent's job best. What the notes say about the model, speed or strength comes first.
+  Otherwise pick a Claude model: Haiku for quick simple work, Sonnet for everyday work, Opus for hard work and for writing code.
+  Pick a model that isn't Claude only if the notes ask for it. Always "" when the user chose the model.
 - effort: how hard it thinks, only if the notes ask for it; otherwise "".
 - folder: the full path of the folder it works in, only if the notes name one; otherwise "".
 - abilities: what it may use. Give all of them unless the notes limit it. "Read only" means no write_files, no commands, no screen and
   no connections. (read_files; write_files; commands: the terminal, which can change anything; web; screen: see and control the
   screen and open apps; connections: the user's connected services.)
 - problems: things the notes ask for that this setup can't do, one short sentence each, in the language of the notes. Usually empty.
-  An agent can't run on a non-Claude model, start by itself or on a schedule, or skip the user's approvals (those are in
+  An agent can't start by itself or on a schedule, or skip the user's approvals (those are in
   Settings > Computer control).
 `.trim();
 
@@ -52,7 +54,7 @@ const setupSchema = (models) => ({
     prompt: { type: 'string' },
     whenToUse: { type: 'string' },
     summary: { type: 'string' },
-    model: { type: 'string', enum: ['', ...models] },
+    model: { type: 'string', enum: [...new Set(['', ...models])] },
     effort: { type: 'string', enum: ['', ...EFFORTS] },
     folder: { type: 'string' },
     abilities: { type: 'array', items: { type: 'string', enum: ALL } },
@@ -62,13 +64,16 @@ const setupSchema = (models) => ({
 
 const norm = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const oneLine = (s) => s.replace(/\s+/g, ' ').trim();
-const written = (a) => createHash('sha256').update(JSON.stringify([a.name, a.description, a.notes])).digest('hex').slice(0, 16);
+const written = (a) => createHash('sha256').update(JSON.stringify([a.name, a.description, a.notes, a.model || ''])).digest('hex').slice(0, 16);
 const isFolder = (dir) => fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() || false;
 
 export class AgentTeam {
   // tools: Cortex's own tools, which agents get according to their setup. onStep({ agent, name, input }): what an agent is doing.
+  // models(): the models agents can run on. bridge: see CortexAgent.
   // onChange(): an agent or its setup changed. ask and makeWorker are replaced in tests.
-  constructor(cfg, { tools = [], askApproval, getContext, onStep, onChange, ask, makeWorker } = {}) {
+  constructor(cfg, { tools = [], askApproval, getContext, onStep, onChange, models, bridge, ask, makeWorker } = {}) {
+    this.models = models || (() => [...cfg.models.filter((m) => m.type !== 'live'), ...cfg.customModels]);
+    this.bridge = bridge;
     this.cfg = cfg;
     this.tools = tools;
     this.askApproval = askApproval;
@@ -118,6 +123,10 @@ export class AgentTeam {
     for (const key of Object.keys(LIMITS)) {
       if (patch[key] !== undefined) a[key] = String(patch[key]).trim().slice(0, LIMITS[key]);
     }
+    if (patch.model !== undefined) {
+      if (patch.model && !this.models().some((m) => m.id === patch.model)) throw new Error('This model is gone.');
+      a.model = patch.model;
+    }
     a.name = oneLine(a.name);
     a.description = oneLine(a.description);
     if (!norm(a.name)) throw new Error('Give the agent a name.');
@@ -128,6 +137,7 @@ export class AgentTeam {
       while (this.get(a.id)) a.id += 'x';
     }
     this.#write(id === null ? [...this.list, a] : this.list.map((x) => (x.id === id ? a : x)));
+    if (a.model !== old.model) this.workers.get(a.id)?.newConversation(); // another model can't go on with this one's conversation
     this.errors.delete(a.id);
     clearTimeout(this.timers.get(a.id));
     if (this.#needsSetup(a)) {
@@ -147,13 +157,26 @@ export class AgentTeam {
 
   // ---------- Setting up from the notes ----------
 
-  // Without notes there is nothing to read: the agent is Claude Code as it is.
+  // Coder without notes is Claude Code as it is.
+  #isPlain(a) {
+    return a.id === CODER.id && !a.notes;
+  }
+
   #needsSetup(a) {
-    return !!a.notes && a.setup?.for !== written(a);
+    return !this.#isPlain(a) && a.setup?.for !== written(a);
   }
 
   #setupOf(a) {
-    return a.notes && a.setup?.for === written(a) ? a.setup : null;
+    return !this.#isPlain(a) && a.setup?.for === written(a) ? a.setup : null;
+  }
+
+  // The model an agent runs on: the one the user chose, else the one Cortex picked. null: the chosen one isn't there.
+  #modelOf(a) {
+    const all = this.models();
+    const byId = (id) => all.find((m) => m.id === id);
+    if (a.model) return byId(a.model) || null;
+    const usual = this.cfg.claude.model;
+    return byId(this.#setupOf(a)?.model) || all.find((m) => m.model === usual && m.type === 'claude') || { id: usual, label: usual, type: 'claude', model: usual };
   }
 
   // Reads the notes, if that is still needed. Throws when Claude can't be reached.
@@ -188,13 +211,17 @@ export class AgentTeam {
   }
 
   async #readNotes(a, signal) {
-    const models = [...new Set(this.cfg.models.filter((m) => m.type === 'claude').map((m) => m.model))];
+    const models = this.models();
+    const kind = { claude: 'Claude, on the subscription', ollama: 'local and free, weaker', custom: 'added by the user, may cost money' };
+    const chosen = a.model && (models.find((m) => m.id === a.model)?.label || a.model);
     const out = await this.ask({
       model: this.cfg.claude.model,
       system: SETUP_PROMPT,
-      prompt: `Home folder of this PC's user: ${os.homedir()}\nProjects folder: ${this.cfg.projects.root}\n\n` +
+      prompt: `Home folder of this PC's user: ${os.homedir()}\nProjects folder: ${this.cfg.projects.root}\n` +
+        `Models:\n${models.map((m) => `- ${m.id}: ${m.label} (${kind[m.type]})`).join('\n')}\n` +
+        `${chosen ? `The user chose the model ${chosen} for this agent; that settles it, whatever the notes say.` : 'The user left the model to you.'}\n\n` +
         `<name>${a.name}</name>\n<description>${a.description}</description>\n<notes>\n${a.notes}\n</notes>`,
-      schema: setupSchema(models),
+      schema: setupSchema(models.map((m) => m.id)),
       signal,
     });
     if (!out?.prompt) throw new Error('Claude gave no answer.');
@@ -208,7 +235,7 @@ export class AgentTeam {
       prompt: String(out.prompt),
       whenToUse: oneLine(String(out.whenToUse || '')),
       summary: String(out.summary || ''),
-      model: models.includes(out.model) ? out.model : '',
+      model: !a.model && models.some((m) => m.id === out.model) ? out.model : '',
       effort: EFFORTS.includes(out.effort) ? out.effort : '',
       folder,
       abilities: ALL.filter((x) => out.abilities?.includes(x)),
@@ -222,7 +249,9 @@ export class AgentTeam {
   sessionOptions(id) {
     const a = this.get(id);
     const setup = this.#setupOf(a);
-    const can = setup?.abilities || ALL;
+    const m = this.#modelOf(a);
+    if (!m) throw new Error(this.#gone(a));
+    const can = this.#abilities(a);
     const full = can.length === ALL.length;
     const cortex = this.tools.filter((t) => /^memory_(search|save)$/.test(t.name) || can.some((x) => ABILITIES[x].cortex?.test(t.name)));
     return {
@@ -235,7 +264,7 @@ export class AgentTeam {
         setup?.folder && `Your folder is ${setup.folder}. Work there, even when one of the user's projects is open.`,
         a.notes && `The user's own notes about you:\n${a.notes}`,
       ].filter(Boolean).join('\n\n'),
-      model: setup?.model || this.cfg.claude.model,
+      ...(m.type === 'claude' ? { model: m.model } : { other: m }),
       effort: setup?.effort || this.cfg.claude.effort,
       cwd: setup?.folder || undefined,
       // A new server each time: one can't serve two sessions at once.
@@ -245,8 +274,28 @@ export class AgentTeam {
     };
   }
 
+  // Connected services bring more tools than a local model can keep in mind.
+  #abilities(a) {
+    const can = this.#setupOf(a)?.abilities || ALL;
+    return this.#modelOf(a)?.type === 'ollama' ? can.filter((x) => x !== 'connections') : can;
+  }
+
+  #gone(a) {
+    return `The model chosen for ${a.name} is not available right now. ${/:/.test(a.model) || this.cfg.models.some((m) => m.id === a.model) ? 'It may not be installed, or Ollama is not running. ' : ''}Choose another one in Settings > Agents.`;
+  }
+
+  // A model was removed: the agents that used it go back to "Cortex picks".
+  forgetModel(id) {
+    for (const a of this.list.filter((x) => x.model === id || x.setup?.model === id)) {
+      this.workers.get(a.id)?.stop();
+      this.workers.get(a.id)?.newConversation();
+    }
+    if (this.list.some((a) => a.model === id)) this.#write(this.list.map((a) => (a.model === id ? { ...a, model: '' } : a)));
+  }
+
   #worker(id) {
     return new CortexAgent(this.cfg, {
+      bridge: this.bridge,
       askApproval: (request, signal) => this.askApproval({ ...request, agent: this.get(id)?.name }, signal),
       getContext: this.getContext,
       sessionOptions: () => this.sessionOptions(id),
@@ -266,6 +315,7 @@ export class AgentTeam {
       if (!a) return 'This agent was deleted.';
       const setup = this.#setupOf(a);
       if (setup?.folder && !isFolder(setup.folder)) throw new Error(`The folder ${setup.folder} of the agent ${a.name} was not found.`);
+      if (!this.#modelOf(a)) throw new Error(this.#gone(a));
       let worker = this.workers.get(id);
       if (!worker) this.workers.set(id, worker = this.makeWorker(id));
       const text = await worker.runTask(task, signal, (t) => this.onStep?.({ agent: a.name, ...t }));
@@ -321,9 +371,13 @@ export class AgentTeam {
 
   // For the settings page.
   state() {
-    const modelName = (id) => this.cfg.models.find((m) => m.model === id)?.label || id;
     return this.list.map((a) => {
       const setup = this.#setupOf(a);
+      const m = this.#modelOf(a);
+      const abilities = this.#abilities(a);
+      const problems = [...(setup?.problems || [])];
+      if (!m) problems.push(this.#gone(a));
+      else if (!isClaude(m) && abilities.includes('web')) problems.push('With this model, the agent can open web pages but not search the web.');
       return {
         id: a.id,
         name: a.name,
@@ -333,11 +387,12 @@ export class AgentTeam {
         status: !this.#needsSetup(a) ? 'ready' : this.errors.has(a.id) ? 'failed' : 'reading',
         error: this.errors.get(a.id) || '',
         summary: setup?.summary || '',
-        problems: setup?.problems || [],
-        model: modelName(setup?.model || this.cfg.claude.model),
-        effort: setup?.effort || this.cfg.claude.effort,
+        problems,
+        choice: a.model || '',
+        model: m?.label || '',
+        effort: m && isClaude(m) ? setup?.effort || this.cfg.claude.effort : '',
         folder: setup?.folder || '',
-        abilities: setup?.abilities || ALL,
+        abilities,
       };
     });
   }

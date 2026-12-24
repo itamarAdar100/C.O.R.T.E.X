@@ -61,7 +61,9 @@ export class Brains {
   // tools: all Cortex tools (screen, memory, projects). cortexServer: the same tools as an MCP server for Claude.
   // onLive: events from a live (voice-to-voice) model. switchModel: lets that model hand over to another one.
   // team: the agents Cortex manages (agents.js); their use_agent tool is one of the tools.
-  constructor(cfg, { tools, cortexServer, askApproval, getContext, onLive, switchModel, team }) {
+  constructor(cfg, { tools, cortexServer, askApproval, getContext, onLive, switchModel, team, bridge }) {
+    this.bridge = bridge;
+    this.cortexServer = cortexServer;
     this.team = team;
     this.onLive = onLive;
     this.switchModel = switchModel;
@@ -71,7 +73,7 @@ export class Brains {
     this.getContext = getContext;
     this.claude = new CortexAgent(cfg, { cortexServer, askApproval, getContext: getContext && (() => getContext(this.active.id)) });
     this.locals = new Map();
-    this.all = [...cfg.models];
+    this.all = [...cfg.models, ...cfg.customModels];
     this.installed = []; // models in Ollama; empty also when Ollama isn't running
     this.active = this.all.find((m) => m.id === cfg.brain)
       // Found in Ollama last time ("qwen3:30b"); refresh() hasn't looked there yet.
@@ -105,7 +107,7 @@ export class Brains {
       .filter((name) => !known.has(name) && !known.has(name.replace(/:latest$/, '')))
       .map((name) => this.#fromOllama(name));
     this.installed = installed;
-    this.all = [...this.cfg.models, ...extra];
+    this.all = [...this.cfg.models, ...this.cfg.customModels, ...extra];
     if (!this.all.some((m) => m.id === this.active.id)) this.all.push(this.active);
     return { models: this.models, installed };
   }
@@ -115,6 +117,23 @@ export class Brains {
       active: this.active.id,
       models: this.models.map((m) => ({ id: m.id, label: m.label, type: m.type })),
     };
+  }
+
+  // A model you added was removed.
+  forget(id) {
+    this.locals.get(id)?.stop();
+    this.locals.delete(id);
+    this.all = this.all.filter((m) => m.id !== id);
+  }
+
+  // The models an agent can run on: Claude, your own, and local ones.
+  get forAgents() {
+    return this.all.filter((m) => m.type !== 'live' && (m.type !== 'ollama' || !this.installed.length || this.isInstalled(m)));
+  }
+
+  // Does this brain have Claude Code's tools itself?
+  get handsOn() {
+    return this.active.type === 'claude' || this.active.type === 'custom';
   }
 
   get isLive() {
@@ -134,7 +153,10 @@ export class Brains {
         askApproval: this.askApproval,
         getContext: this.getContext && (() => this.getContext(id)),
       };
-      agent = this.isLive
+      const { active } = this;
+      if (active.type === 'custom') {
+        agent = new CortexAgent(this.cfg, { ...shared, cortexServer: this.cortexServer, bridge: this.bridge, sessionOptions: () => ({ other: active }) });
+      } else agent = this.isLive
         ? new LiveAgent(this.cfg, { ...shared, tools: this.computerTools, emit: this.onLive, switchModel: this.switchModel })
         : new LocalAgent(this.cfg, { ...shared, computerTools: this.computerTools });
       this.locals.set(id, agent);
