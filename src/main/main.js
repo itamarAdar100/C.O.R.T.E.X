@@ -14,8 +14,10 @@ import { CursorWindow } from './cursorWindow.js';
 import { WinInput } from './winInput.js';
 import { MemoryStore, memoryTools } from './memory.js';
 import { ChatStore } from './chats.js';
+import { AgentTeam } from './agents.js';
+import { ModelBridge } from './modelBridge.js';
 import { MemoryKeeper } from './memoryKeeper.js';
-import { ProjectManager, projectTools, parseProjectCommand, parseRemember } from './projects.js';
+import { ProjectManager, projectTools, parseProjectCommand, parseRemember, splitEverywhere } from './projects.js';
 import { SettingsWindow, instructionsBlock, parseSettingsCommand } from './settings.js';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { transcribe, synthesize } from './voice.js';
@@ -37,6 +39,7 @@ let projects;
 let memory;
 let keeper;
 let chats;
+let team; // the agents Cortex manages
 let settings;
 let panelOpen = false;
 let panelBelow = false; // the orb is in the top half of the screen, so the panel hangs under it
@@ -237,7 +240,8 @@ function queueSpeech(sentence) {
 }
 
 // once: there is no "always" for this one.
-function askApproval({ toolName, input, once }, signal) {
+// agent: the name of the agent that asks, if it isn't Cortex itself.
+function askApproval({ toolName, input, once, agent }, signal) {
   return new Promise((resolve) => {
     const id = ++approvalSeq;
     pendingApprovals.set(id, { resolve });
@@ -246,7 +250,7 @@ function askApproval({ toolName, input, once }, signal) {
       resolve('deny');
     });
     if (!panelOpen) setPanel(true);
-    send('approval:request', { id, toolName, once: !!once, input: summarizeInput(toolName, input) });
+    send('approval:request', { id, toolName, once: !!once, agent, input: summarizeInput(toolName, input) });
   });
 }
 
@@ -256,6 +260,7 @@ function summarizeInput(toolName, input) {
   if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(toolName)) return String(input.file_path || input.notebook_path || '');
   if (toolName === 'mcp__cortex__act') return input.confirm || describeSteps(input.steps || []);
   if (toolName === 'mcp__cortex__control_computer') return String(input.task || '');
+  if (toolName === 'mcp__cortex__use_agent') return `${input.agent}: ${input.task}`;
   const s = JSON.stringify(input);
   return s.length > 400 ? `${s.slice(0, 400)}…` : s;
 }
@@ -299,6 +304,12 @@ function setBrain(id) {
   const info = brains.info();
   send('brain:changed', info);
   return info;
+}
+
+// "use <an agent's name> to …" is a task, even when the name sounds like a model's.
+function modelCommand(text) {
+  const cmd = parseModelCommand(text);
+  return cmd?.kind === 'switch' && team.find(cmd.query) ? null : cmd;
 }
 
 // Events from a live (voice-to-voice) model.
@@ -353,7 +364,7 @@ function registerIpc() {
     keeper.busy();
     // A message typed during a live conversation joins it instead of ending it. Live models have
     // their own memory and project tools, so only "switch model" is handled here.
-    const mc = brains.isLive && parseModelCommand(text);
+    const mc = brains.isLive && modelCommand(text);
     if (brains.isLive && !(mc && (mc.kind === 'list' || matchModel(mc.query, brains.models)))) {
       resetSpeech();
       brains.current.sendText(text);
@@ -427,14 +438,15 @@ function registerIpc() {
     // "remember that …" / "תזכור ש…": saved directly, so it works with every model.
     const fact = parseRemember(text);
     if (fact) {
-      const scope = memory.save(fact);
+      const said = splitEverywhere(fact);
+      const scope = memory.save(said.fact, said.everywhere ? 'global' : 'project');
       return reply(he
         ? (scope === 'project' ? 'שמרתי בזיכרון של הפרויקט.' : 'שמרתי בזיכרון. אזכור את זה.')
         : (scope === 'project' ? "Saved to this project's memory." : "Got it. I'll remember that."));
     }
 
     // "switch to qwen" / "תעבור לקלוד" / "/model gemma" are handled here, not by a model.
-    const cmd = parseModelCommand(text);
+    const cmd = modelCommand(text);
     if (cmd && (cmd.kind === 'list' || cmd.query.split(/\s+/).length <= 4)) {
       if (cmd.kind === 'list') {
         const { installed } = await brains.refresh();
@@ -483,7 +495,7 @@ function registerIpc() {
     brains.current.send(text, {
       ...handlers,
       onDone: (r) => {
-        chats.add(chat, { user: text, assistant: r.text, by: local || 'claude' });
+        chats.add(chat, { user: text, assistant: r.text, by: brains.active.type === 'claude' ? 'claude' : brains.active.id });
         // Finished in another project: the model opened it for what you asked. Stopped: you moved on yourself.
         keeper.add({ user: text, assistant: r.text, local, project: r.aborted ? project : projects.active });
         handlers.onDone(r);
@@ -608,23 +620,37 @@ app.whenReady().then(() => {
 
   // All of Cortex's own tools, offered to Claude as one in-process MCP server ("cortex")
   // and to open-source models directly.
-  const tools = [...createComputerTools({ control, pilot }), ...memoryTools(memory), ...projectTools(projects, openProject)];
+  const ownTools = [...createComputerTools({ control, pilot }), ...memoryTools(memory), ...projectTools(projects, openProject)];
+  // modelId: the model you are talking to. Without it (an agent at work) only the shared instructions count, and
+  // it isn't told about the agents: they don't hand work to each other.
+  const getContext = (modelId) => ({
+    cwd: projects.active?.dir || cfg.claude.workspace,
+    project: projects.active?.id || '',
+    chat: modelId ? chats.current() : null, // agents have their own
+    prompt: memory.promptBlock() + projects.promptBlock({ readsFolder: !modelId || brains.handsOn })
+      + (modelId ? team.promptBlock({ handsOn: brains.handsOn }) : '')
+      + instructionsBlock(cfg.instructions, modelId),
+  });
+  const bridge = new ModelBridge(cfg);
+  team = new AgentTeam(cfg, {
+    bridge,
+    models: () => brains.forAgents,
+    tools: ownTools,
+    askApproval,
+    getContext: () => getContext(),
+    onStep: ({ agent, name, input: i }) => send('agent:tool', { agent, name, detail: summarizeInput(name, i) }),
+    onChange: () => settings?.agentsChanged(),
+  });
+  const tools = [...ownTools, team.tool];
   const cortexServer = createSdkMcpServer({
     name: 'cortex',
     version: '0.4.0',
     alwaysLoad: true, // keep Cortex's tools ready, with no tool-search round trip
     instructions:
-      'Cortex tools: control_computer does whole jobs on the screen, screenshot looks at it; long-term memory; projects.',
+      'Cortex tools: control_computer does whole jobs on the screen, screenshot looks at it; long-term memory; projects; use_agent gives a task to one of your agents.',
     tools,
   });
-  // modelId: the model you are talking to. Without it (a job handed to Claude Code) only the shared instructions count.
-  const getContext = (modelId) => ({
-    cwd: projects.active?.dir || cfg.claude.workspace,
-    project: projects.active?.id || '',
-    chat: modelId ? chats.current() : null,
-    prompt: memory.promptBlock() + projects.promptBlock({ readsFolder: !modelId || brains.active.type === 'claude' }) + instructionsBlock(cfg.instructions, modelId),
-  });
-  brains = new Brains(cfg, { tools, cortexServer, askApproval, getContext, onLive, switchModel: switchFromLive });
+  brains = new Brains(cfg, { tools, cortexServer, askApproval, getContext, onLive, switchModel: switchFromLive, team, bridge });
   brains.refresh();
   keeper = new MemoryKeeper(cfg, {
     memory,
@@ -638,7 +664,7 @@ app.whenReady().then(() => {
     electron: { BrowserWindow, dialog, ipcMain, shell },
     dataDir: app.getPath('userData'),
     bounds: () => screen.getDisplayMatching(win.getBounds()).bounds,
-    cfg, appDir: APP_DIR, brains, projects, chats, showChat, memory, pilot, openProject, interrupt, startsWithWindows,
+    cfg, appDir: APP_DIR, brains, projects, chats, showChat, memory, pilot, team, bridge, openProject, interrupt, startsWithWindows,
     setBrain,
     onOpen: () => setPanel(false),
     onChange: () => { send('config:changed'); send('brain:changed', brains.info()); },

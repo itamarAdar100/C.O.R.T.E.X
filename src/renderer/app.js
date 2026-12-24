@@ -177,13 +177,14 @@ api.onText((delta) => {
   scrollDown();
 });
 
-function addTool(name, detail) {
-  const pretty = name.replace(/^mcp__cortex__/, 'screen: ').replace(/^mcp__([^_]+)__/, '$1: ');
+// agent: the agent that did this step, if it wasn't Cortex itself.
+function addTool(name, detail, agent) {
+  const pretty = (agent ? `${agent}: ` : '') + name.replace(/^mcp__cortex__use_agent$/, 'agent').replace(/^mcp__cortex__/, 'screen: ').replace(/^mcp__([^_]+)__/, '$1: ');
   addEl('tool', `<b>${escapeHtml(pretty)}</b> ${escapeHtml(detail || '').slice(0, 140)}`, 'ltr');
 }
 
-api.onTool(({ name, detail }) => {
-  addTool(name, detail);
+api.onTool(({ name, detail, agent }) => {
+  addTool(name, detail, agent);
   if (state !== 'speaking') setState('thinking');
 });
 
@@ -226,7 +227,7 @@ api.onError(({ message, soft }) => {
 });
 
 // Another project was opened, or an earlier conversation: show what was said there.
-const hint = ui.messages.innerHTML;
+let hint = ui.messages.innerHTML;
 function showChat({ messages, stopped }) {
   if (stopped) finishReply();
   ui.messages.innerHTML = messages.length ? '' : hint;
@@ -253,10 +254,10 @@ const APPROVAL_TITLE = {
   mcp__cortex__act: '<b>Go ahead</b> with this step?',
 };
 
-api.onApproval(({ id, toolName, input, once }) => {
+api.onApproval(({ id, toolName, input, once, agent }) => {
   const label = toolName.replace(/^mcp__cortex__/, 'Screen control: ').replace(/^mcp__([^_]+)__/, '$1: ');
   const el = addEl('approval', `
-    <div class="ask">${APPROVAL_TITLE[toolName] || `Cortex wants to use <b>${escapeHtml(label)}</b>`}</div>
+    <div class="ask">${APPROVAL_TITLE[toolName] || `${escapeHtml(agent || 'Cortex')} wants to use <b>${escapeHtml(label)}</b>`}</div>
     <div class="what">${escapeHtml(input || '')}</div>
     <div class="row">
       <button class="yes" data-a="allow">Allow</button>
@@ -715,8 +716,9 @@ api.onConfigChanged(async () => {
   ui.speakBtn.classList.toggle('off', !speak);
   showBrains(await api.listBrains());
   showProjects(await api.listProjects());
-  showChat({ messages: await api.getChat() });
   $('hint-key').textContent = cfg.hotkeys.hold.replace('Control', 'Ctrl');
+  hint = ui.messages.innerHTML;
+  showChat({ messages: await api.getChat() });
   tuckSoon(5000); // say hello first, then go away
   // Warm up the local speech models in the background so the first command is fast.
   if (cfg.stt.provider === 'local') getWorker().postMessage({ type: 'preload', stt: cfg.stt });

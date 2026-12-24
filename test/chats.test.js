@@ -24,15 +24,15 @@ test('each project goes on with its own conversation, also after a restart', () 
   const { projects, chats, a, b } = setup();
   projects.setActive(a);
   const chat = chats.current();
-  chat.claude = 'session-a';
+  chat.sessions.claude = 'session-a';
   chats.add(chat, { user: 'hi from alpha', assistant: 'hello', by: 'claude' });
   projects.setActive(b);
-  assert.deepEqual([chats.current().claude, chats.current().messages], [null, []]);
+  assert.deepEqual([chats.current().sessions, chats.current().messages], [{}, []]);
   projects.setActive(null);
   assert.deepEqual(chats.current().messages, []);
 
   const later = new ChatStore(projects);
-  assert.equal(later.current(a).claude, 'session-a');
+  assert.equal(later.current(a).sessions.claude, 'session-a');
   assert.equal(later.current(a).messages[0].user, 'hi from alpha');
   later.startNew(a);
   assert.deepEqual(later.current(a).messages, []);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ProjectManager, parseProjectCommand, parseRemember, slugify } from '../src/main/projects.js';
+import { ProjectManager, parseProjectCommand, parseRemember, slugify, splitEverywhere } from '../src/main/projects.js';
 import { MemoryStore } from '../src/main/memory.js';
 
 test('project commands in English and Hebrew', () => {
@@ -29,6 +29,11 @@ test('remember commands', () => {
   assert.equal(parseRemember('Remember that my sister is called Noa'), 'my sister is called Noa');
   assert.equal(parseRemember('תזכור שאני אוהב קפה בלי סוכר'), 'אני אוהב קפה בלי סוכר');
   assert.equal(parseRemember('what do you remember?'), null);
+  const everywhere = (t) => splitEverywhere(parseRemember(t));
+  assert.deepEqual(everywhere('Remember everywhere that I am vegan'), { fact: 'I am vegan', everywhere: true });
+  assert.deepEqual(everywhere('remember everywhere, not only in this project: I am vegan'), { fact: 'I am vegan', everywhere: true });
+  assert.deepEqual(everywhere('תזכור בכל מקום שאני טבעוני'), { fact: 'אני טבעוני', everywhere: true });
+  assert.deepEqual(everywhere('remember that I looked everywhere'), { fact: 'I looked everywhere', everywhere: false });
 });
 
 test('creating a project scaffolds a full Claude Code project', () => {
