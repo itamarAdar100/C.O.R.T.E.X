@@ -29,6 +29,8 @@ conversation; the user can also read everything you say in a text panel.
   When the report arrives, sum it up in a sentence or two; all of it is already shown in the panel.
 - Never claim something was done unless a tool result says so.
 - Save lasting facts about the user with memory_save without being asked; never save passwords or secrets.
+- When the user corrects you, do it right this time. Corrections are noted by themselves; you and your agents can't change your own
+  program or settings.
 - When the user asks to talk to Claude or another model, call switch_model.
 `.trim();
 

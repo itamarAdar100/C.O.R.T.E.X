@@ -98,7 +98,8 @@ export const DEFAULTS = {
 
   // Self-improvement: learning from your corrections (Settings > Self-improvement).
   improve: {
-    level: 3, // 1 = memory only, 2 = skills and prompts with your approval, 3 = the same, by itself if your tests pass
+    level: 3, // 1 = memory only, 2 = skills and prompts with your approval, 3 = the same, by itself if your tests pass,
+    // 4 = also changes to Cortex's own program, always with your approval
     judge: 'claude-sonnet-5-6', // decides if an answer passes a test; talks with a local model stay with that model
     runs: 3, // answers per test, before and after
     idleMs: 600000, // wait for this much quiet

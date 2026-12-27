@@ -5,6 +5,8 @@
 // a rule in "what you learned", or the text of a skill. Tests, permissions, the freedom level and approvals can be
 // changed only through the settings window (settings.js calls the methods under "Only for you").
 //
+// Level 4 also changes the program itself (codeFix.js). Such a change always waits for you.
+//
 // Everything is in one signed file, together with a copy of the permissions. A change made behind Cortex's back
 // pauses self-improvement, and changed permissions don't count until you accept them.
 import crypto from 'node:crypto';
@@ -84,12 +86,14 @@ export class Improver {
   // ask({ local, model, system, prompt, schema, signal }): one question without tools; local = id of a local model.
   // context(rules): Cortex's instructions with these learned rules. memory, projects: see memory.js, projects.js.
   // skills: see skills.js.
+  // coder: see codeFix.js.
   // idle(): nothing is going on. onNote({ kind, text }): to tell the user. onChange(): something to draw again.
-  constructor(cfg, { dir, lock, ask, context, memory, projects, skills = null, idle = () => true, onNote, onChange, now = Date.now }) {
-    Object.assign(this, { cfg, dir, lock, ask, context, memory, projects, skills, idle, onNote, onChange, now });
+  constructor(cfg, { dir, lock, ask, context, memory, projects, skills = null, coder = null, idle = () => true, onNote, onChange, now = Date.now }) {
+    Object.assign(this, { cfg, dir, lock, ask, context, memory, projects, skills, coder, idle, onNote, onChange, now });
     this.file = path.join(dir, 'data.json');
     this.running = null; // { abort, step }
     this.notBefore = 0;
+    this.restart = false; // the program was changed; it counts after a restart
     this.last = ''; // how the last attempt ended, for the settings page
     this.problems = { data: false, permissions: null, skills: [] };
     this.#load();
@@ -253,13 +257,13 @@ export class Improver {
 
   // ---------- The loop ----------
 
-  // 3 works like 2 until you decided about the suggested tests and approved at least one.
+  // 3 (and 4) works like 2 until you decided about the suggested tests and approved at least one.
   get testsReady() {
     return this.data.tests.some((t) => t.approved) && !this.data.tests.some((t) => !t.approved);
   }
 
   #mayKeep(c) {
-    return this.cfg.improve.level === 3 && this.testsReady && this.data.tests.some((t) => t.id === c.testId && t.approved);
+    return this.cfg.improve.level >= 3 && this.testsReady && this.data.tests.some((t) => t.id === c.testId && t.approved);
   }
 
   stop() {
@@ -275,18 +279,25 @@ export class Improver {
   }
 
   // Works on one correction. Returns what happened, for the settings page. Never throws.
-  async run() {
+  // codeFor: the id of a correction to look for in the code.
+  async run(codeFor = null) {
     if (this.running) return 'Cortex is already working on a fix.';
     if (!this.check()) return 'Self-improvement is paused.';
     if (this.cfg.improve.level < 2) return 'Cortex may only change its memory at this level.';
     if (this.data.pending) return 'A fix is already waiting for you.';
     const open = this.data.corrections.filter((c) => c.status === 'open' && c.tries < TRIES);
-    const c = open.find((x) => x.testId) || open[0];
+    let c = open.find((x) => x.testId) || open[0];
+    // What rules and skills couldn't fix. A talk with a local model never goes to Claude.
+    const inCode = this.cfg.improve.level === 4 && this.coder
+      ? this.data.corrections.find((x) => (codeFor ? x.id === codeFor && x.status !== 'waiting' : x.status === 'gaveup' && x.tries >= TRIES && !x.codeTried) && !x.local) : null;
+    if (codeFor && !inCode) return 'Code changes need level 4, and a correction that wasn’t said to a local model.';
+    const useCode = !!inCode && (!!codeFor || !c);
+    if (useCode) c = inCode;
     if (!c) return 'There are no corrections to work on.';
     const run = { abort: new AbortController(), step: '' };
     this.running = run;
     try {
-      this.last = await this.#work(c, run);
+      this.last = await (useCode ? this.#workOnCode(c, run) : this.#work(c, run));
     } catch (err) {
       this.last = run.abort.signal.aborted ? 'Stopped, because you needed Cortex. It will try again later.' : `It didn't work this time: ${err.message}`;
       if (!run.abort.signal.aborted) {
@@ -394,12 +405,27 @@ export class Improver {
       this.onNote?.({ kind: 'kept', text: `Cortex improved itself: ${fix.why}` });
       return 'The fix passed your tests and is in use.';
     }
+    this.#wait(c, fix);
+    return 'A fix passed and is waiting for you.';
+  }
+
+  async #workOnCode(c, run) {
+    this.data.lastRun = this.now();
+    const fix = await this.coder.make(c, { signal: run.abort.signal, step: (text) => this.#step(run, text) });
+    if (run.abort.signal.aborted) throw stopped();
+    c.codeTried = true;
+    if (typeof fix === 'string') return this.#finish(c, 'gaveup', fix);
+    if (!this.check()) return 'Self-improvement is paused.';
+    this.#wait(c, { id: id(), at: this.now(), correctionId: c.id, kind: 'code', ...fix });
+    return 'A code change is waiting for you.';
+  }
+
+  #wait(c, fix) {
     this.data.pending = fix;
     c.status = 'waiting';
     c.note = '';
     this.#save();
     this.onNote?.({ kind: 'waiting', text: `A fix is waiting for your OK in Settings > Self-improvement: ${fix.why}` });
-    return 'A fix passed and is waiting for you.';
   }
 
   #finish(c, status, note) {
@@ -474,7 +500,11 @@ export class Improver {
   }
 
   #apply(fix, by) {
-    this.#swap(fix, fix.before, fix.after);
+    if (fix.kind === 'code') {
+      if (by !== 'you' || this.cfg.improve.level !== 4) throw new Error('Changing the program needs level 4 and your approval.');
+      this.coder.apply(fix.edits);
+      this.restart = true;
+    } else this.#swap(fix, fix.before, fix.after);
     this.#record({ ...fix, at: this.now(), by });
     const c = this.data.corrections.find((x) => x.id === fix.correctionId);
     if (c) Object.assign(c, { status: 'fixed', note: '' });
@@ -520,6 +550,7 @@ export class Improver {
       ready: this.testsReady,
       running: this.running?.step || '',
       last: this.last,
+      restart: this.restart,
       problems: { data, skills: (this.skills?.list() || []).filter((s) => skills.includes(s.id)).map((s) => s.name), permissions: permissions && Object.entries(permissionsOf(this.cfg)).filter(([k, v]) => !same(v, permissions[k])).map(([k, v]) => ({ name: k, yours: v, now: permissions[k] })) },
       tests, corrections: corrections.toReversed(), rules, pending,
       history: history.toReversed().map(({ before, after, ...e }) => ({ ...e, before: e.kind === 'skill' ? null : before, after: e.kind === 'skill' ? null : after })),
@@ -581,7 +612,7 @@ export class Improver {
     if (c.testId || c.status === 'waiting') throw new Error('Remove its test first.');
     if (asked !== undefined) c.asked = clean(asked) || c.asked;
     if (want !== undefined) c.want = clean(want) || c.want;
-    if (c.status !== 'fixed') Object.assign(c, { status: 'open', tries: 0, note: '' });
+    if (c.status !== 'fixed') Object.assign(c, { status: 'open', tries: 0, note: '', codeTried: false });
     this.#save();
   }
 
@@ -595,7 +626,7 @@ export class Improver {
 
   retry(correctionId) {
     this.#unlocked();
-    Object.assign(this.#found('corrections', correctionId), { status: 'open', tries: 0, note: '' });
+    Object.assign(this.#found('corrections', correctionId), { status: 'open', tries: 0, note: '', codeTried: false });
     this.#save();
   }
 
@@ -606,7 +637,7 @@ export class Improver {
     if (keep) return this.#apply(fix, 'you');
     this.data.pending = null;
     const c = this.data.corrections.find((x) => x.id === fix.correctionId);
-    if (c) Object.assign(c, { status: 'gaveup', note: 'You said no to the fix.' });
+    if (c) Object.assign(c, { status: 'gaveup', note: 'You said no to the fix.', codeTried: true });
     return this.#save();
   }
 
@@ -614,10 +645,13 @@ export class Improver {
     this.#unlocked();
     const e = this.#found('history', entryId);
     if (e.rolledBack) return;
-    this.#swap(e, e.after, e.before);
+    if (e.kind === 'code') {
+      this.coder.apply(e.edits.toReversed().map(({ file, from, to }) => ({ file, from: to, to: from })));
+      this.restart = true;
+    } else this.#swap(e, e.after, e.before);
     e.rolledBack = this.now();
     const c = this.data.corrections.find((x) => x.id === e.correctionId);
-    if (c) Object.assign(c, { status: 'gaveup', note: 'You rolled the fix back.' });
+    if (c) Object.assign(c, { status: 'gaveup', note: 'You rolled the fix back.', codeTried: true });
     this.#save();
   }
 
