@@ -338,19 +338,25 @@ export class AgentTeam {
   // ---------- What every brain knows ----------
 
   // handsOn: this brain has Claude Code's tools itself. The others need Coder for that.
-  promptBlock({ handsOn }) {
+  // skills, connections: what you added in Settings. A brain that has Claude Code's tools sees them by itself.
+  promptBlock({ handsOn, skills = [], connections = [] }) {
     const lines = this.list.map((a) => {
       const when = this.#setupOf(a)?.whenToUse;
       return `- ${a.name}: ${a.description}${when ? ` (${when})` : ''}`;
     });
+    const coder = this.get(CODER.id).name;
+    const extra = handsOn ? '' : [
+      skills.length && `${coder} also has these skills. Give it every task that fits one:\n${skills.map((s) => `- ${s.name}: ${s.description.slice(0, 200)}`).join('\n')}\n`,
+      connections.length && `${coder} is also connected to these services of the user, and does whatever needs them: ${connections.join(', ')}.\n`,
+    ].filter(Boolean).join('');
     return `\nYOUR AGENTS. You manage them; hand work over with the use_agent tool:\n${lines.join('\n')}\n` +
       'Before you start any task, check this list. If the task suits an agent, give it to that agent at once, by yourself: the user ' +
       'should never have to name an agent or be asked which one. Do this even for tasks you could do alone. If several fit, take the ' +
       'most specific one; a task with separate parts can go to several agents.\n' +
       (handsOn
         ? 'If no agent suits the task, do it yourself. '
-        : `Anything else that needs files, code, terminal commands, web research or a look at the screen goes to ${this.get(CODER.id).name}. `) +
-      'Small talk, quick questions, memory and projects are yours. When an agent reports back, tell the user the result briefly.\n';
+        : `Anything else that needs files, code, terminal commands, web research or a look at the screen goes to ${coder}. `) +
+      'Small talk, quick questions, memory and projects are yours. When an agent reports back, tell the user the result briefly.\n' + extra;
   }
 
   #useAgentTool() {

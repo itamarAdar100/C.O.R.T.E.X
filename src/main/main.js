@@ -15,6 +15,8 @@ import { WinInput } from './winInput.js';
 import { MemoryStore, memoryTools } from './memory.js';
 import { ChatStore } from './chats.js';
 import { AgentTeam } from './agents.js';
+import { Connections } from './connections.js';
+import { Skills } from './skills.js';
 import { ModelBridge } from './modelBridge.js';
 import { MemoryKeeper } from './memoryKeeper.js';
 import { Improver } from './improve.js';
@@ -45,6 +47,8 @@ let lastUsed = Date.now(); // when you last did something with Cortex
 let chats;
 let team; // the agents Cortex manages
 let settings;
+let connections; // the MCP servers you added
+let skills;
 let panelOpen = false;
 let panelBelow = false; // the orb is in the top half of the screen, so the panel hangs under it
 let orbHome = null; // where the orb was before the panel opened
@@ -262,6 +266,7 @@ function summarizeInput(toolName, input) {
   if (!input) return '';
   if (toolName === 'Bash') return String(input.command || '');
   if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(toolName)) return String(input.file_path || input.notebook_path || '');
+  if (toolName === 'Skill') return String(input.skill || '').replace(/^cortex:/, '');
   if (toolName === 'mcp__cortex__act') return input.confirm || describeSteps(input.steps || []);
   if (toolName === 'mcp__cortex__control_computer') return String(input.task || '');
   if (toolName === 'mcp__cortex__use_agent') return `${input.agent}: ${input.task}`;
@@ -640,10 +645,11 @@ app.whenReady().then(() => {
     project: projects.active?.id || '',
     chat: modelId ? chats.current() : null, // agents have their own
     prompt: memory.promptBlock() + projects.promptBlock({ readsFolder: !modelId || brains.handsOn })
-      + (modelId ? team.promptBlock({ handsOn: brains.handsOn }) : '')
+      + (modelId ? team.promptBlock({ handsOn: brains.handsOn, skills: skills.list().filter((s) => s.on), connections: connections.names }) : '')
       + (modelId ? improver.promptBlock() : '')
       + instructionsBlock(cfg.instructions, modelId),
   });
+  skills = new Skills(cfg, { onChange: () => improver.skillsChanged() });
   improver = new Improver(cfg, {
     dir: path.join(app.getPath('userData'), 'improve'),
     lock: safeStorage.isEncryptionAvailable()
@@ -654,11 +660,13 @@ app.whenReady().then(() => {
     context: (rules) => `${VOICE_PROMPT}\n${memory.promptBlock(4000, null)}${rules}${instructionsBlock(cfg.instructions)}`,
     memory,
     projects,
+    skills,
     idle: () => Date.now() - lastUsed > cfg.improve.idleMs && !control.active && !brains.current.busy,
     onNote: (note) => send('improve:note', note),
     onChange: () => settings?.improveChanged(),
   });
   const bridge = new ModelBridge(cfg);
+  connections = new Connections(cfg, { openExternal: (url) => shell.openExternal(url), onChange: () => settings?.connectionsChanged() });
   team = new AgentTeam(cfg, {
     bridge,
     models: () => brains.forAgents,
@@ -692,7 +700,7 @@ app.whenReady().then(() => {
     electron: { BrowserWindow, dialog, ipcMain, shell },
     dataDir: app.getPath('userData'),
     bounds: () => screen.getDisplayMatching(win.getBounds()).bounds,
-    cfg, appDir: APP_DIR, brains, projects, chats, showChat, memory, pilot, team, bridge, openProject, interrupt, startsWithWindows,
+    cfg, appDir: APP_DIR, brains, projects, chats, showChat, memory, pilot, team, bridge, connections, skills, openProject, interrupt, startsWithWindows,
     setBrain, improver, controlling: () => control.active,
     onOpen: () => setPanel(false),
     onChange: () => { send('config:changed'); send('brain:changed', brains.info()); },

@@ -83,7 +83,7 @@ export class Improver {
   // dir: its folder. lock: { seal(text) -> Buffer, open(Buffer) -> text }, the system's own encryption for the signing key.
   // ask({ local, model, system, prompt, schema, signal }): one question without tools; local = id of a local model.
   // context(rules): Cortex's instructions with these learned rules. memory, projects: see memory.js, projects.js.
-  // skills: { list(), read(id) -> { name, description, body }, save(id, skill) }, or null.
+  // skills: see skills.js.
   // idle(): nothing is going on. onNote({ kind, text }): to tell the user. onChange(): something to draw again.
   constructor(cfg, { dir, lock, ask, context, memory, projects, skills = null, idle = () => true, onNote, onChange, now = Date.now }) {
     Object.assign(this, { cfg, dir, lock, ask, context, memory, projects, skills, idle, onNote, onChange, now });
@@ -91,7 +91,7 @@ export class Improver {
     this.running = null; // { abort, step }
     this.notBefore = 0;
     this.last = ''; // how the last attempt ended, for the settings page
-    this.problems = { data: false, permissions: null };
+    this.problems = { data: false, permissions: null, skills: [] };
     this.#load();
     if (memory) {
       memory.onChange = (e) => this.#memoryChanged(e);
@@ -138,6 +138,8 @@ export class Improver {
     }
     if (saved) {
       this.data = saved.data;
+      this.known = saved.skills;
+      this.problems.skills = this.#otherSkills();
       const disk = permissionsOnDisk(this.cfg);
       if (!same(saved.permissions, disk)) {
         // Go on with the ones you chose, until you say that the new ones are yours.
@@ -147,8 +149,28 @@ export class Improver {
       return;
     }
     this.data = this.#fresh();
+    this.known = this.#skillTexts();
     this.problems.data = known;
     if (!known) this.#save();
+  }
+
+  // A fingerprint of each skill's text, to notice a change that wasn't made in Settings or by a tested fix.
+  #skillTexts() {
+    return Object.fromEntries((this.skills?.list() || []).map((s) => [s.id,
+      crypto.createHash('sha256').update(JSON.stringify([s.name, s.description, this.skills.read(s.id).body])).digest('hex').slice(0, 16)]));
+  }
+
+  // Deleting a skill's folder by hand is fine; new and changed ones count.
+  #otherSkills() {
+    return Object.entries(this.#skillTexts()).filter(([i, hash]) => this.known[i] !== hash).map(([i]) => i);
+  }
+
+  // Skills.onChange: written through skills.js, so it was you or a fix.
+  skillsChanged() {
+    const texts = this.#skillTexts();
+    // One that is still waiting for your answer keeps waiting.
+    this.known = Object.fromEntries(Object.entries(texts).filter(([i]) => !this.problems.skills.includes(i)));
+    this.#save();
   }
 
   #usePermissions(p) {
@@ -161,7 +183,7 @@ export class Improver {
   #save() {
     if (this.problems.data) return; // keep the file as it was found, until you decide
     this.key ||= this.#key();
-    const body = { data: this.data, permissions: permissionsOf(this.cfg) };
+    const body = { data: this.data, permissions: permissionsOf(this.cfg), skills: this.known };
     this.sig = this.#sign(body);
     fs.mkdirSync(this.dir, { recursive: true });
     fs.writeFileSync(`${this.file}.new`, JSON.stringify({ ...body, sig: this.sig }, null, 1));
@@ -170,7 +192,7 @@ export class Improver {
   }
 
   get paused() {
-    return this.problems.data || !!this.problems.permissions;
+    return this.problems.data || !!this.problems.permissions || this.problems.skills.length > 0;
   }
 
   // Was something changed on disk while Cortex runs? Memory counts, not the disk, so nothing took effect.
@@ -178,6 +200,7 @@ export class Improver {
     if (this.paused) return false;
     const disk = permissionsOnDisk(this.cfg);
     if (!same(disk, permissionsOf(this.cfg))) this.problems.permissions = disk;
+    this.problems.skills = this.#otherSkills();
     let sig = null;
     try {
       const { sig: written, ...body } = JSON.parse(fs.readFileSync(this.file, 'utf8'));
@@ -195,7 +218,7 @@ export class Improver {
   }
 
   #tellPaused() {
-    this.onNote?.({ kind: 'warning', text: 'Self-improvement is paused: its settings were changed outside of Cortex. Look at Settings > Self-improvement.' });
+    this.onNote?.({ kind: 'warning', text: 'Self-improvement is paused: something it depends on was changed outside of Cortex. Look at Settings > Self-improvement.' });
     this.onChange?.();
   }
 
@@ -285,7 +308,7 @@ export class Improver {
 
   // A copy of everything answers depend on, so that "before" and "after" differ only in the change.
   #snapshot() {
-    const skills = (this.skills?.list() || []).filter((s) => s.on !== false).map((s) => ({ id: s.id, ...this.skills.read(s.id) }));
+    const skills = (this.skills?.list() || []).filter((s) => s.on !== false).map(({ id: i, name, description }) => ({ id: i, name, description, body: this.skills.read(i).body }));
     return { rules: structuredClone(this.data.rules), skills, context: this.context('\u0000') };
   }
 
@@ -440,11 +463,9 @@ export class Improver {
       if ((this.data.rules.find((r) => r.id === ch.rule)?.text ?? null) !== from) throw new Error('This was changed again later. Roll back the later change first.');
       this.data.rules = this.#put(this.data.rules, ch.rule, to);
     } else if (ch.kind === 'skill') {
-      let now = null;
-      try { now = this.skills?.read(ch.skill); } catch { /* removed */ }
-      if (!now) throw new Error('This skill is gone.');
+      const now = this.skills.read(ch.skill); // throws if it was deleted
       if (now.body !== from.body) throw new Error('This skill was changed again later. Roll back the later change first.');
-      this.skills.save(ch.skill, { name: now.name, description: now.description, body: to.body });
+      this.skills.save(ch.skill, { body: to.body });
     } else {
       const project = ch.project ? this.projects.get(ch.project) : null;
       if (ch.project && !project) throw new Error('This project is gone.');
@@ -493,13 +514,13 @@ export class Improver {
 
   state() {
     const { tests, corrections, rules, pending, history } = this.data;
-    const { data, permissions } = this.problems;
+    const { data, permissions, skills } = this.problems;
     return {
       level: this.cfg.improve.level,
       ready: this.testsReady,
       running: this.running?.step || '',
       last: this.last,
-      problems: { data, permissions: permissions && Object.entries(permissionsOf(this.cfg)).filter(([k, v]) => !same(v, permissions[k])).map(([k, v]) => ({ name: k, yours: v, now: permissions[k] })) },
+      problems: { data, skills: (this.skills?.list() || []).filter((s) => skills.includes(s.id)).map((s) => s.name), permissions: permissions && Object.entries(permissionsOf(this.cfg)).filter(([k, v]) => !same(v, permissions[k])).map(([k, v]) => ({ name: k, yours: v, now: permissions[k] })) },
       tests, corrections: corrections.toReversed(), rules, pending,
       history: history.toReversed().map(({ before, after, ...e }) => ({ ...e, before: e.kind === 'skill' ? null : before, after: e.kind === 'skill' ? null : after })),
     };
@@ -611,6 +632,13 @@ export class Improver {
       if (!same(value, changed[name])) saveSection(this.cfg, a, { [b]: value });
     }
     this.problems.permissions = null;
+    this.#save();
+  }
+
+  // Skills were changed outside of Settings, and you have seen them.
+  resolveSkills() {
+    this.problems.skills = [];
+    this.known = this.#skillTexts();
     this.#save();
   }
 

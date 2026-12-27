@@ -24,6 +24,8 @@ function setup() {
     projects: { active: null, list: () => [] },
     memory: { read: () => [] },
     startsWithWindows: { get: () => false },
+    connections: { state: () => [] },
+    skills: { list: () => [] },
     bridge: { check: async (_m, key) => (key.includes('bad') ? { ok: false, message: 'refused' } : { ok: true, message: 'ready' }) },
     pilot: { restart: () => calls.push('restart') },
     onChange: () => {},
