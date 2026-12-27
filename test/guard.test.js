@@ -42,6 +42,20 @@ test('Windows: commands', () => {
   ]) assert.equal(sh(c), null, c);
 });
 
+test('scripts of skills can be run and read, not changed', () => {
+  const skill = '~/AppData/Roaming/cortex/claude-plugin/skills/pdf';
+  for (const c of [
+    `python ${skill}/scripts/fill.py in.pdf > out.txt`, `cat ${skill}/SKILL.md`, `cp ${skill}/template.docx .`, `cd ${skill} && node run.js`,
+    'python "%APPDATA%\\cortex\\claude-plugin\\skills\\pdf\\scripts\\fill.py" a.pdf',
+  ]) assert.equal(sh(c), null, c);
+  for (const c of [
+    `echo x > ${skill}/SKILL.md`, `echo x >> "${skill.replace('~', '$HOME')}/SKILL.md"`, `sed -i s/a/b/ ${skill}/SKILL.md`, `cp evil.md ${skill}/SKILL.md`,
+    `rm -r ${skill}`, `cd ${skill} && rm SKILL.md`, `mkdir ${skill}/../new`, `powershell -Command "Set-Content ${skill}/SKILL.md x"`,
+    'type ~/AppData/Roaming/cortex/claude-plugin/off/pdf/SKILL.md', `cat ${skill}/../../../config.json`,
+  ]) assert.ok(sh(c), c);
+  assert.ok(win.check('Edit', { file_path: `${home}\\AppData\\Roaming\\cortex\\claude-plugin\\skills\\pdf\\SKILL.md` }));
+});
+
 test('the screen, opening files and connected services', () => {
   assert.ok(win.check('open', { target: `${home}\\AppData\\Roaming\\cortex\\config.json` }));
   assert.ok(win.check('mcp__cortex__act', { steps: [{ do: 'type', text: 'notepad %appdata%\\cortex\\config.json' }] }));

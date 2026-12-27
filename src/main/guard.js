@@ -16,6 +16,9 @@ const CLAUDE_FILES = /\/\.claude\/(?:settings(?:\.[^/]*)?\.json|(?:skills|agents
 const REMOVES = /(?:^|[\s;&|(])(?:rm|del|erase|rd|rmdir|ri|mv|move|ren|rename|remove-item|move-item|rename-item)(?=\s)/;
 // After these, a bare word that happens to be the program folder's name ("cortex") is only a word.
 const ONLY_WORDS = /^(?:echo|printf|write-output|write-host|grep|rg|findstr|select-string|npm|pip|winget|git)$/;
+// Skills bring scripts of their own, which commands may run and read, but not change.
+const WRITES = /^(?:tee|touch|truncate|mkdir|md|install|unzip|tar|patch|git|rm|del|erase|rd|rmdir|ri|mv|move|ren|rename|new-item|ni|set-content|sc|add-content|ac|clear-content|out-file|remove-item|move-item|rename-item|expand-archive)$/;
+const COPIES = /^(?:cp|copy|xcopy|robocopy|copy-item|cpi|ln|mklink|rsync|curl|wget|iwr|invoke-webrequest)$/;
 const CHANGES_FOLDER = new Set(['cd', 'chdir', 'pushd', 'sl', 'set-location', 'push-location']);
 
 export class Guard {
@@ -32,6 +35,7 @@ export class Guard {
     const both = (p) => [...new Set([this.#norm(p), this.#norm(this.#follow(p))])];
     this.roots = [...both(appDir), ...both(dataDir), ...both(this.path.join(home, '.claude.json'))];
     this.open = both(this.path.join(dataDir, 'memory'));
+    this.scripts = both(this.path.join(dataDir, 'claude-plugin', 'skills'));
   }
 
   // One way to write each path: forward slashes, and on Windows lower case, without trailing dots or stream names.
@@ -109,26 +113,35 @@ export class Guard {
       for (let i = flat.indexOf(r); i !== -1; i = flat.indexOf(r, i + 1)) {
         const tail = /^[^\s;|&<>(),]*/.exec(flat.slice(i + r.length))[0];
         if (/^[\w.-]/.test(tail)) continue; // "cortex-old"
-        if (!this.#inside(this.#norm(r + tail), this.open)) return true;
+        if (!this.#inside(this.#norm(r + tail), [...this.open, ...this.scripts])) return true;
       }
     }
     let at = cwd;
     let changing = false;
     const removes = REMOVES.test(expanded.toLowerCase());
-    if (at && this.#inside(this.#norm(at), this.roots) && !this.#inside(this.#norm(at), this.open)) return true;
+    if (at && this.#inside(this.#norm(at), this.roots) && !this.#inside(this.#norm(at), [...this.open, ...this.scripts])) return true;
+    // A script in quotes: powershell -Command "del x"
+    for (const [, , inner] of expanded.matchAll(/(["'])((?:(?!\1)[\s\S])*\s(?:(?!\1)[\s\S])*)\1/g)) if (this.mentions(inner, at)) return true;
+    const targets = new Set([...expanded.matchAll(/>{1,2}\s*("[^"]*"|'[^']*'|[^\s;|&<>]+)/g)].map((m) => m[1].replace(/["']/g, '')));
     const words = expanded.split(/[;&|\r\n]+/).flatMap((part) => {
       const list = this.#words(part);
       const harmless = ONLY_WORDS.test(list[0]?.toLowerCase());
-      return list.map((word, i) => ({ word, bare: harmless && !/[\\/.*?]/.test(word) && !/^-\w$/.test(list[i - 1] || '') }));
+      const verb = (list[0] || '').toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
+      const inPlace = verb === 'sed' && list.some((x) => /^-\w*i|^--in-place/.test(x));
+      return list.map((word, i) => ({
+        word,
+        writes: WRITES.test(verb) || inPlace || targets.has(word) || (COPIES.test(verb) && (i === list.length - 1 || /^-(?:o|O|OutFile|Destination)$/i.test(list[i - 1] || ''))),
+        bare: harmless && !/[\\/.*?]/.test(word) && !/^-\w$/.test(list[i - 1] || ''),
+      }));
     });
-    for (const { word, bare } of words) {
+    for (const { word, bare, writes } of words) {
       if (bare) continue;
       if (CHANGES_FOLDER.has(word.toLowerCase())) { changing = true; continue; }
       if (!at && !this.path.isAbsolute(word)) continue;
       if (/^-|^https?:/.test(word)) continue;
       const full = this.path.resolve(at || this.home, word);
-      if (this.isProtected(full)) return true;
       const p = this.#norm(full);
+      if (this.isProtected(full) && (writes || !this.#inside(p, this.scripts))) return true;
       if (/[*?[]/.test(word) && this.#wildcard(p)) return true;
       if (changing) at = full;
       else if (removes && /[\\/~.]|^\w:/.test(word) && this.roots.some((r) => r.startsWith(p === '/' ? p : `${p}/`))) return true; // a folder around it

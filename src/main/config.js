@@ -134,8 +134,10 @@ export const DEFAULTS = {
       'mcp__cortex__project_create', 'mcp__cortex__project_open', 'mcp__cortex__project_list',
       'mcp__cortex__project_read_file',
     ],
-    // Extra MCP servers, same shape as Claude Code's .mcp.json "mcpServers".
+    // Connected services (Settings > Connections): MCP servers, same shape as Claude Code's .mcp.json "mcpServers".
+    // The keys of those added in Settings are in .env. mcpOff: the names of those that are switched off.
     mcpServers: {},
+    mcpOff: [],
     // Sub-agents Cortex can delegate to (Claude Agent SDK AgentDefinition shape).
     agents: {
       researcher: {
@@ -197,7 +199,7 @@ export function loadConfig({ userDataDir, appDir, documentsDir }) {
       console.error(`[config] ${configPath} is not valid JSON, using defaults:`, err.message);
     }
   }
-  const cfg = deepMerge(DEFAULTS, fileCfg);
+  const cfg = deepMerge(structuredClone(DEFAULTS), fileCfg);
   if (!cfg.claude.workspace) cfg.claude.workspace = os.homedir();
   if (!cfg.projects.root) cfg.projects.root = path.join(documentsDir || path.join(os.homedir(), 'Documents'), 'Cortex Projects');
 
@@ -209,6 +211,12 @@ export function loadConfig({ userDataDir, appDir, documentsDir }) {
   };
 
   for (const m of cfg.customModels) cfg.keys[m.id] = process.env[`${m.id.toUpperCase()}_API_KEY`] || '';
+
+  for (const name of Object.keys(cfg.claude.mcpServers)) {
+    const id = connectionKey(name);
+    cfg.keys[id] = process.env[`${id.toUpperCase()}_API_KEY`] || '';
+  }
+  cfg.skillsRoot = path.join(userDataDir, 'claude-plugin');
 
   cfg.sttChoice = cfg.stt.provider;
   cfg.envPath = path.join(userDataDir, '.env');
@@ -228,6 +236,32 @@ export function permissionsOnDisk(cfg) {
   let file = {};
   try { file = JSON.parse(fs.readFileSync(cfg.configPath, 'utf8')); } catch { /* none, or a typo: the defaults count */ }
   return permissionsOf(deepMerge(DEFAULTS, file));
+}
+
+// The name in .env of a connection's keys: its environment variables or headers, as JSON in base64.
+export const connectionKey = (name) => `cortex_mcp_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
+
+// One connected service with its keys, ready for a session.
+export function resolveServer(cfg, name, platform = process.platform) {
+  const s = { ...cfg.claude.mcpServers[name] };
+  const saved = cfg.keys[connectionKey(name)];
+  if (saved) {
+    const part = s.url ? 'headers' : 'env';
+    try { s[part] = { ...s[part], ...JSON.parse(Buffer.from(saved, 'base64').toString('utf8')) }; } catch { /* changed by hand */ }
+  }
+  // On Windows these are scripts, which only cmd can start.
+  if (platform === 'win32' && /^(?:npx|npm|pnpm|yarn|bunx)(?:\.cmd)?$/i.test(s.command || '')) {
+    s.args = ['/c', s.command, ...(s.args || [])];
+    s.command = 'cmd';
+  }
+  return s;
+}
+
+// All that are switched on. "cortex" is the name of Cortex's own tools.
+export function connectedServers(cfg) {
+  return Object.fromEntries(Object.keys(cfg.claude.mcpServers)
+    .filter((name) => name !== 'cortex' && !cfg.claude.mcpOff.includes(name))
+    .map((name) => [name, resolveServer(cfg, name)]));
 }
 
 export function resolveStt(cfg) {
