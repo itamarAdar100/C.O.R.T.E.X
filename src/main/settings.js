@@ -389,7 +389,7 @@ export class SettingsWindow {
 
     // Self-improvement. Cortex itself has no way to call these.
     improveLevel: (level) => {
-      if (![1, 2, 3].includes(level)) throw new Error('This level does not exist.');
+      if (![1, 2, 3, 4].includes(level)) throw new Error('This level does not exist.');
       this.app.improver.setLevel(level);
     },
     improveStarters: () => this.app.improver.approveStarters(),
@@ -404,6 +404,8 @@ export class SettingsWindow {
     improveData: (keep) => this.app.improver.resolveData(keep === true),
     improveSkills: () => this.app.improver.resolveSkills(),
     improveNow: () => { this.app.improver.run(); }, // goes on by itself; the page follows it
+    improveCode: (id) => { this.app.improver.run(String(id)); },
+    improveRestart: () => { if (this.app.improver.restart) this.app.restart(); },
     improveStop: () => this.app.improver.stop(),
 
     startWithWindows: (on) => this.app.startsWithWindows.set(!!on),

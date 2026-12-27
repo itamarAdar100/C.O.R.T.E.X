@@ -378,10 +378,9 @@ const PAGES = {
         improveProblems(m),
         h('h2', {}, 'Self-improvement freedom'),
         h('div.list', { role: 'radiogroup', 'aria-label': 'Self-improvement freedom' }, LEVELS.map(([level, name, note]) => h('div.item', {},
-          h('input.radio', { type: 'radio', name: 'level', id: `lv-${level}`, k: `lv-${level}`, checked: m.level === level, disabled: level === 4, onchange: () => apply('improveLevel', level) }),
-          h('label.text', { htmlFor: `lv-${level}` }, h('div.name', {}, `${level}. ${name}`), h('div.note', {}, note)),
-          level === 4 && h('span.tag.off', {}, 'Coming next')))),
-        m.level === 3 && !m.ready && h('p.help.warn-text', {}, 'For now it works like level 2: approve the tests below first.'),
+          h('input.radio', { type: 'radio', name: 'level', id: `lv-${level}`, k: `lv-${level}`, checked: m.level === level, onchange: () => apply('improveLevel', level) }),
+          h('label.text', { htmlFor: `lv-${level}` }, h('div.name', {}, `${level}. ${name}`), h('div.note', {}, note))))),
+        m.level >= 3 && !m.ready && h('p.help.warn-text', {}, 'For now every fix waits for your OK, like level 2: approve the tests below first.'),
         h('p.help', {}, 'At every level, Cortex can’t change the tests, its permissions, this setting or the approval step.'),
         m.level > 1 && [h('h2', {}, 'Now'), h('div', { id: 'im-now' }, improveNow(m))],
         h('h2', {}, 'Your corrections'),
@@ -498,7 +497,7 @@ const LEVELS = [
   [1, 'Memory only', 'It writes your corrections down, but changes nothing except its memory.'],
   [2, 'Skills and prompts, with my approval', 'Fixes that pass the tests wait for your OK.'],
   [3, 'Skills and prompts, automatic if tests pass', 'Fixes are used right away if you approved the test for that correction. Others wait for your OK.'],
-  [4, 'Code too, always with my approval', 'Like level 3, and it can suggest changes to its own program.'],
+  [4, 'Code too, always with my approval', 'Like level 3. If a rule or skill can’t fix something, it may suggest a change to its own program.'],
 ];
 const PERMISSION_NAMES = {
   'improve.level': 'Self-improvement freedom', 'claude.approvalMode': 'Before changing files or running commands',
@@ -524,9 +523,11 @@ function improveProblems({ problems }) {
 
 function changeText(e) {
   const line = (cls, sign, text) => text && h(`p.diff.${cls}`, { dir: 'auto' }, `${sign} ${text}`);
+  if (e.kind === 'code') return e.edits.flatMap((x) => [h('div.field-label', {}, h('bdi', {}, x.file)), line('minus', '−', x.from), line('plus', '+', x.to)]);
   const [from, to] = e.kind === 'skill' ? [e.edit.from, e.edit.to] : [e.before, e.after];
   return [line('minus', '−', from), line('plus', '+', to)];
 }
+const codeResult = ({ passed, unable }) => `Tested in a copy: its own check failed before and passes now, and ${passed} of Cortex’s tests still pass.${unable ? ` ${unable} tests can’t run in the closed-off copy.` : ''}`;
 const resultText = ({ before, after, runs, others }) => `Right ${before} of ${runs} times before, ${after} of ${runs} after. ${others ? `None of the ${others} other tests got worse.` : 'There were no other tests to check.'}`;
 
 function improveNow(m) {
@@ -537,11 +538,14 @@ function improveNow(m) {
       h('p.fix', { dir: 'auto' }, p.why),
       c && h('p.help', { dir: 'auto' }, `Your correction: ${c.want}`),
       changeText(p),
-      h('p.help', {}, `${p.kind === 'skill' ? `Changes the skill “${p.after.name}”. ` : ''}${resultText(p.result)}`),
+      h('p.help', {}, `${p.kind === 'skill' ? `Changes the skill “${p.after.name}”. ` : ''}${p.kind === 'code' ? codeResult(p.result) : resultText(p.result)}`),
+      p.kind === 'code' && h('details', {}, h('summary.help', {}, 'Show the check'), h('pre.diff', {}, p.check)),
+      p.kind === 'code' && h('p.help.warn-text', {}, 'This changes Cortex’s program. Use it only if you understand the change or trust it.'),
       h('div.line', {}, h('button.btn.main', { k: 'im-keep', onclick: () => apply('improveDecide', p.id, true) }, 'Use this fix'),
         h('button.btn', { k: 'im-drop', onclick: () => apply('improveDecide', p.id, false) }, 'No')));
   }
   if (m.running) return h('div.list', {}, row(`${m.running}…`, 'It stops by itself when you use Cortex.', h('button.btn', { k: 'im-stop', onclick: () => apply('improveStop') }, 'Stop')));
+  if (m.restart) return h('div.list', {}, row('Restart Cortex to use the changed program', '', h('button.btn.main', { k: 'im-restart', onclick: () => apply('improveRestart') }, 'Restart now')));
   const open = m.corrections.filter((c) => c.status === 'open').length;
   return h('div.list', {}, row(open ? `${open} ${open === 1 ? 'correction' : 'corrections'} to work on` : 'Nothing to work on',
     m.last || 'Cortex tries one fix a day at most, when you haven’t used it for a while. Tests use your Claude subscription.',
@@ -567,6 +571,7 @@ function correctionRow(c, m) {
       h('div.line', {},
         c.testId ? h('span.help', {}, 'This is one of your tests.') : h('button.btn.main', { k: `ct-${c.id}`, onclick: async () => { await flush(); apply('improveApproveTest', c.id); } }, 'Approve as a test'),
         c.status === 'gaveup' && !m.pending && h('button.btn', { k: `cr-${c.id}`, onclick: () => apply('improveRetry', c.id) }, 'Try again'),
+        m.level === 4 && c.status !== 'waiting' && !c.local && !m.pending && !m.running && h('button.btn', { k: `cc-${c.id}`, onclick: () => apply('improveCode', c.id) }, 'Look for a code fix'),
         h('span.spacer'), h('button.btn.danger', { k: `cd-${c.id}`, onclick: () => apply('improveRemove', c.id) }, 'Delete'))));
 }
 
@@ -590,12 +595,12 @@ function improveHistory(m) {
   return [
     h('div.list', {}, list.length ? list.map((e) => {
       const project = e.project && S.projects.find((p) => p.id === e.project)?.name;
-      const what = { memory: e.before ? 'Memory updated' : 'Memory added', rule: e.before ? 'Rule changed' : 'New rule', skill: 'Skill changed' }[e.kind];
+      const what = { memory: e.before ? 'Memory updated' : 'Memory added', rule: e.before ? 'Rule changed' : 'New rule', skill: 'Skill changed', code: 'Program changed' }[e.kind];
       const by = e.by === 'cortex' ? 'by itself' : e.by === 'you' && 'approved by you';
       return h('div.item', {}, h('div.text', {},
         h('div.name', { dir: 'auto' }, e.why || what),
         changeText(e),
-        h('div.note', { dir: 'auto' }, [when(e.at), e.why && what, by, project, e.result && resultText(e.result)].filter(Boolean).join(' · '))),
+        h('div.note', { dir: 'auto' }, [when(e.at), e.why && what, by, project, e.kind === 'code' ? codeResult(e.result) : e.result && resultText(e.result)].filter(Boolean).join(' · '))),
       e.rolledBack ? h('span.tag.off', {}, 'Rolled back')
         : h('button.btn', { k: `h-${e.id}`, 'aria-label': `Roll back: ${e.why || e.after}`, onclick: () => apply('improveRollback', e.id) }, 'Roll back'));
     }) : h('div.empty', {}, 'No changes yet.')),

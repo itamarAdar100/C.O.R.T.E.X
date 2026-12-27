@@ -20,6 +20,7 @@ import { Skills } from './skills.js';
 import { ModelBridge } from './modelBridge.js';
 import { MemoryKeeper } from './memoryKeeper.js';
 import { Improver } from './improve.js';
+import { CodeFixer } from './codeFix.js';
 import { VOICE_PROMPT } from './agent.js';
 import { ProjectManager, projectTools, parseProjectCommand, parseRemember, splitEverywhere } from './projects.js';
 import { SettingsWindow, instructionsBlock, parseSettingsCommand } from './settings.js';
@@ -661,6 +662,7 @@ app.whenReady().then(() => {
     memory,
     projects,
     skills,
+    coder: new CodeFixer(cfg, { appDir: APP_DIR }),
     idle: () => Date.now() - lastUsed > cfg.improve.idleMs && !control.active && !brains.current.busy,
     onNote: (note) => send('improve:note', note),
     onChange: () => settings?.improveChanged(),
@@ -701,7 +703,7 @@ app.whenReady().then(() => {
     dataDir: app.getPath('userData'),
     bounds: () => screen.getDisplayMatching(win.getBounds()).bounds,
     cfg, appDir: APP_DIR, brains, projects, chats, showChat, memory, pilot, team, bridge, connections, skills, openProject, interrupt, startsWithWindows,
-    setBrain, improver, controlling: () => control.active,
+    setBrain, improver, controlling: () => control.active, restart: () => { app.relaunch(); app.quit(); },
     onOpen: () => setPanel(false),
     onChange: () => { send('config:changed'); send('brain:changed', brains.info()); },
   });
