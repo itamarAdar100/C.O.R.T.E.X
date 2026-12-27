@@ -44,12 +44,15 @@ h2 { margin-block: 36px 10px; font-size: 14px; font-weight: 600; }
 .item .text { flex: 1; min-width: 0; }
 label.text { cursor: pointer; }
 .item .name { overflow-wrap: anywhere; }
+.item .note.warn { color: var(--p-warn); }
+.note.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .item .note, .help { font-size: 13px; color: var(--p-muted); overflow-wrap: anywhere; }
 .help { margin-block: 10px 0; }
 .sub { padding: 2px 16px 16px 50px; }
 .sub.flush { padding-left: 16px; }
 .empty { padding: 20px 16px; color: var(--p-muted); }
 .tag { flex: none; padding: 2px 9px; font-size: 12.5px; color: var(--p-accent); border: 1px solid rgba(98, 182, 255, 0.4); border-radius: 6px; }
+.tag.off { color: var(--p-muted); border-color: var(--p-line-strong); }
 .tag.warn { color: var(--p-warn); border-color: rgba(240, 189, 98, 0.45); }
 
 /* ---------- Controls ---------- */
@@ -69,6 +72,8 @@ label.text { cursor: pointer; }
 }
 .panel textarea.big { display: block; resize: vertical; line-height: 1.6; user-select: text; }
 .panel :is(input, textarea.big):focus { border-color: var(--p-accent); }
+.panel textarea.code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 13px; }
+.panel textarea.secret:not(:placeholder-shown) { -webkit-text-security: disc; }
 .panel ::placeholder { color: var(--p-muted); opacity: 0.85; }
 .select { flex: none; width: 260px; height: 36px; background-color: #04070d; border: 1px solid var(--p-line-strong); border-radius: 8px; }
 .panel .select { padding-left: 12px; font-size: 13.5px; }
@@ -110,6 +115,9 @@ kbd { padding: 2px 8px; font: inherit; font-size: 13px; color: var(--p-accent); 
 .detail .line.add { flex-wrap: nowrap; margin-top: 0; }
 .detail textarea + div > .field-label:first-child { margin-top: 18px; }
 .detail .confirm { margin: 18px -20px -20px; }
+.detail.next { margin-top: 16px; }
+.detail .title { margin-bottom: 14px; font-weight: 600; }
+.detail .item { background: #0000; }
 .more { margin-top: 18px; }
 .setup { padding: 12px 14px; border: 1px solid var(--p-line-strong); border-radius: 8px; user-select: text; overflow-wrap: anywhere; }
 .setup p { margin: 0; }

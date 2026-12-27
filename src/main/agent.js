@@ -2,6 +2,8 @@
 // screen-control tools, your MCP servers and your sub-agents.
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { newChat, recap } from './chats.js';
+import { connectedServers } from './config.js';
+import { activeSkills } from './skills.js';
 
 export const VOICE_PROMPT = `
 You are Cortex (C.O.R.T.E.X - Contextual Orchestration, Reasoning & Task EXecution), a personal assistant
@@ -32,7 +34,7 @@ export function claudeEnv(cfg) {
   env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
   env.MCP_TOOL_TIMEOUT = '3600000'; // a job on the screen, or waiting for your OK, can take longer than the usual minute
   if (!cfg.claude.useApiKey) delete env.ANTHROPIC_API_KEY;
-  for (const name of Object.keys(env)) if (/^CUSTOM_\w+_API_KEY$/i.test(name)) delete env[name]; // only modelBridge.js needs these
+  for (const name of Object.keys(env)) if (/^(?:CUSTOM|CORTEX_MCP)_\w+_API_KEY$/i.test(name)) delete env[name]; // only modelBridge.js and the connections themselves need these
   return env;
 }
 
@@ -161,7 +163,9 @@ export class CortexAgent {
       if (abort.signal.aborted) return h.onDone?.({ text: '', aborted: true });
       const foreign = !!own?.other && !isClaude(own.other);
       const instructions = `${own?.append || VOICE_PROMPT}\n${ctx.prompt}`;
-      const tools = foreign ? (own.tools || PLAIN_TOOLS).filter((t) => PLAIN_TOOLS.includes(t)) : own?.tools;
+      const skills = activeSkills(this.cfg);
+      let tools = foreign ? (own.tools || PLAIN_TOOLS).filter((t) => PLAIN_TOOLS.includes(t)) : own?.tools;
+      if (tools && skills.length) tools = [...tools, 'Skill'];
       const q = query({
         prompt: before + text,
         options: {
@@ -178,8 +182,10 @@ export class CortexAgent {
             ? `${instructions}\nYou work on ${process.platform === 'win32' ? 'Windows' : process.platform} with real tools for files and commands. Your working folder is ${ctx.cwd}. Use absolute paths, and read a file before you change it.`
             : { type: 'preset', preset: 'claude_code', append: instructions },
           settingSources: ['user', 'project'],
-          mcpServers: { cortex: own?.cortexServer || this.cortexServer, ...(own?.connections === false ? {} : c.mcpServers) },
+          mcpServers: { cortex: own?.cortexServer || this.cortexServer, ...(own?.connections === false ? {} : connectedServers(this.cfg)) },
           ...(own?.connections === false ? { strictMcpConfig: true } : {}), // also none from the user's or the folder's own settings
+          ...(skills.length ? { plugins: [{ type: 'local', path: this.cfg.skillsRoot }] } : {}),
+          ...(foreign && skills.length ? { skills: skills.map((id) => `cortex:${id}`) } : {}), // not Claude Code's own ones: less to read
           ...(tools ? { tools } : { agents: c.agents }),
           env: { ...claudeEnv(this.cfg), ...other?.env },
         },
