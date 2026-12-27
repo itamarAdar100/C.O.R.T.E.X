@@ -213,6 +213,11 @@ api.onMemorySaved((items) => {
   }
 });
 
+api.onImproveNote(({ kind, text }) => {
+  const title = { kept: 'improved', waiting: 'waiting for you', warning: 'please check' }[kind];
+  addEl('tool', `<b>${title}</b> <bdi>${escapeHtml(text)}</bdi>`, 'ltr');
+});
+
 api.onDone(({ aborted }) => {
   finishReply();
   if (aborted || live.engaged) return;

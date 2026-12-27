@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import dotenv from 'dotenv';
+import { Guard } from './guard.js';
 
 export const DEFAULTS = {
   // FREE by default. Paid providers are one setting away (see README "Switching to paid").
@@ -93,6 +94,14 @@ export const DEFAULTS = {
     auto: true,
     model: 'claude-haiku-5-5', // reviews talks with Claude and Gemini; talks with a local model stay with that model
     idleMs: 10000, // wait for this much quiet first
+  },
+
+  // Self-improvement: learning from your corrections (Settings > Self-improvement).
+  improve: {
+    level: 3, // 1 = memory only, 2 = skills and prompts with your approval, 3 = the same, by itself if your tests pass
+    judge: 'claude-sonnet-5-6', // decides if an answer passes a test; talks with a local model stay with that model
+    runs: 3, // answers per test, before and after
+    idleMs: 600000, // wait for this much quiet
   },
 
   // Controlling the computer. A separate fast Claude session does it, whichever model you talk to.
@@ -205,7 +214,20 @@ export function loadConfig({ userDataDir, appDir, documentsDir }) {
   cfg.envPath = path.join(userDataDir, '.env');
   resolveStt(cfg);
   cfg.configPath = configPath;
+  cfg.guard = new Guard({ appDir, dataDir: userDataDir });
   return cfg;
+}
+
+// What Cortex may do without you. improve.js notices when these change without Settings.
+const PERMISSIONS = [['improve', 'level'], ['claude', 'approvalMode'], ['claude', 'autoAllowTools'], ['control', 'approval']];
+export const isPermission = (key) => PERMISSIONS.some((p) => p.join('.') === key);
+export const permissionsOf = (cfg) => Object.fromEntries(PERMISSIONS.map(([a, b]) => [`${a}.${b}`, cfg[a][b]]));
+
+// The same, as config.json has them now.
+export function permissionsOnDisk(cfg) {
+  let file = {};
+  try { file = JSON.parse(fs.readFileSync(cfg.configPath, 'utf8')); } catch { /* none, or a typo: the defaults count */ }
+  return permissionsOf(deepMerge(DEFAULTS, file));
 }
 
 export function resolveStt(cfg) {

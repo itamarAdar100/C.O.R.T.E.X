@@ -129,3 +129,18 @@ test('adding a model: the key goes to .env only, and removing it takes everythin
   assert.equal(env().trim(), '');
   assert.deepEqual([file().customModels, s.state().agents[0].choice, cfg.keys[id]], [[], '', undefined]);
 });
+
+test('nothing in the settings can be changed while Cortex uses the screen', async () => {
+  let handler;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cortex-set-'));
+  const s = new SettingsWindow({ electron: { ipcMain: { handle: (_n, fn) => { handler = fn; } } }, cfg: {}, controlling: () => true, dataDir: dir });
+  s.win = { webContents: {} };
+  s.state = () => ({});
+  const done = [];
+  s.ops = { set: () => done.push('set'), improveDecide: () => done.push('decide'), load: () => done.push('load') };
+  const e = { sender: s.win.webContents };
+  assert.match((await handler(e, 'set', 'claude.approvalMode', 'auto')).error, /using the screen/);
+  assert.match((await handler(e, 'improveDecide', 'x', true)).error, /using the screen/);
+  await handler(e, 'load');
+  assert.deepEqual(done, ['load']);
+});

@@ -24,6 +24,7 @@ export class ScreenControl {
   // onChange({active}): control started or ended. onUserStop(): Esc was pressed twice.
   constructor(cfg, { electron, input, cursor, ownWindow, open, onChange, onUserStop }) {
     this.cfg = cfg.control;
+    this.guard = cfg.guard;
     this.electron = electron;
     this.input = input;
     this.cursor = cursor;
@@ -266,6 +267,8 @@ export class ScreenControl {
   // Runs the steps and returns what happened. Never leaves your pointer or a button behind.
   async act(steps) {
     this.#check();
+    const blocked = this.guard?.check('act', { steps });
+    if (blocked) return `Nothing was done. ${blocked}`;
     this.begin();
     if (this.userClicked) {
       this.userClicked = false;

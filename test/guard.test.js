@@ -1,0 +1,70 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Guard, guardHooks } from '../src/main/guard.js';
+
+const home = 'C:\\Users\\Dana';
+const win = new Guard({
+  appDir: `${home}\\cortex`, dataDir: `${home}\\AppData\\Roaming\\cortex`, home, env: {}, platform: 'win32',
+});
+const sh = (command, cwd = home) => win.check('Bash', { command }, cwd);
+
+test('Windows: files that are locked, and files that are not', () => {
+  const write = (file_path, cwd) => win.check('Write', { file_path }, cwd);
+  for (const f of [
+    `${home}\\AppData\\Roaming\\cortex\\config.json`, 'c:/users/dana/appdata/roaming/CORTEX/improve/data.json',
+    `${home}\\cortex\\test\\guard.test.js`, `${home}\\cortex\\src\\main\\main.js`, `${home}\\Documents\\..\\cortex\\package.json`,
+    `${home}\\.claude\\settings.json`, `${home}\\.claude.json`, 'D:\\work\\.claude\\settings.local.json', 'D:\\work\\.claude\\agents\\x.md',
+    'D:\\work\\.claude\\settings.json.', 'D:\\work\\.claude\\settings.json::$DATA', `\\\\?\\${home}\\cortex\\x.js`,
+  ]) assert.ok(write(f), f);
+  assert.ok(write('config.json', `${home}\\AppData\\Roaming\\cortex`));
+  for (const f of [
+    `${home}\\AppData\\Roaming\\cortex\\memory\\global.md`, `${home}\\cortex-site\\index.html`, `${home}\\Documents\\Cortex Projects\\a\\CLAUDE.md`,
+    'D:\\work\\.claude\\notes.md',
+  ]) assert.equal(write(f), null, f);
+  assert.equal(win.check('Read', { file_path: `${home}\\cortex\\package.json` }), null);
+});
+
+test('Windows: commands', () => {
+  for (const c of [
+    'del %APPDATA%\\cortex\\config.json', 'Remove-Item "$env:APPDATA\\cortex\\improve\\data.json"', 'echo x > ~/AppData/Roaming/cortex/config.json',
+    'rm /c/Users/Dana/cortex/test/guard.test.js', 'cd AppData/Roaming && echo 1 > cortex/config.json', 'cd cortex && rm -r test',
+    'powershell -Command "Set-Content $env:APPDATA\\cortex\\config.json x"', 'copy a.json "C:\\Users\\Dana\\AppData\\Roaming\\cortex\\config.json"',
+    'rm -rf ~/AppData/Roaming/cor*/config.json', 'rm -rf ~/AppData', 'cp x ~/AppData/Roaming/cortex/memory/../config.json',
+    'git -C cortex checkout .', 'cp evil.js cortex', 'echo hi; cp evil.js cortex', 'echo {} > .claude/settings.json', 'node build.js --out=cortex/src/main/main.js', 'python -c "open(\'C:/Users/Dana/cortex/x.py\',\'w\')"',
+  ]) assert.ok(sh(c), c);
+  assert.ok(sh('git checkout .', `${home}\\cortex`));
+  for (const c of [
+    'npm test', 'cd ~ && rm notes.txt', 'rm -rf build', 'echo cortex is nice', 'type "%APPDATA%\\cortex\\memory\\global.md"',
+    'dir C:\\Users\\Dana\\cortex-site', 'git -C Documents/app status', 'curl https://example.com/cortex',
+  ]) assert.equal(sh(c), null, c);
+});
+
+test('the screen, opening files and connected services', () => {
+  assert.ok(win.check('open', { target: `${home}\\AppData\\Roaming\\cortex\\config.json` }));
+  assert.ok(win.check('mcp__cortex__act', { steps: [{ do: 'type', text: 'notepad %appdata%\\cortex\\config.json' }] }));
+  assert.equal(win.check('mcp__cortex__act', { steps: [{ do: 'type', text: 'Dear cortex team, see ./config.json' }, { do: 'click' }] }), null);
+  assert.equal(win.check('mcp__cortex__open', { target: 'notepad' }), null);
+  assert.ok(win.check('mcp__files__write_file', { path: `${home}\\cortex\\a.js`, content: 'x' }));
+  assert.equal(win.check('mcp__files__write_file', { path: 'D:\\a.js', content: `see\n${home}\\cortex\\a.js` }), null);
+});
+
+test('a link to a locked folder is followed', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cortex-guard-'));
+  fs.mkdirSync(path.join(dir, 'data', 'memory'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'app'));
+  fs.symlinkSync(path.join(dir, 'data'), path.join(dir, 'link'), 'junction');
+  const g = new Guard({ appDir: path.join(dir, 'app'), dataDir: path.join(dir, 'data'), home: dir });
+  assert.ok(g.check('Write', { file_path: path.join(dir, 'link', 'new', 'x.json') }));
+  assert.ok(g.check('Bash', { command: 'echo > link/config.json' }, dir));
+  assert.equal(g.check('Write', { file_path: path.join(dir, 'link', 'memory', 'global.md') }), null);
+});
+
+test('the hook refuses with a reason, and stays out of the way otherwise', async () => {
+  const run = guardHooks(win).PreToolUse[0].hooks[0];
+  const no = await run({ tool_name: 'Write', tool_input: { file_path: 'cortex\\a.js' }, cwd: home });
+  assert.equal(no.hookSpecificOutput.permissionDecision, 'deny');
+  assert.deepEqual(await run({ tool_name: 'Write', tool_input: { file_path: 'a.js' }, cwd: home }), {});
+});

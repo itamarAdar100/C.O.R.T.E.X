@@ -331,6 +331,36 @@ const PAGES = {
     },
   },
 
+  improve: {
+    label: 'Self-improvement',
+    icon: '<path d="M3.5 14.5 8 10l3 3 5.5-6.5"/><path d="M12.5 6.5h4v4"/>',
+    draw() {
+      const m = S.improve;
+      return [
+        head('Self-improvement', 'Cortex learns when you correct it. It makes one small change at a time, tests it before and after, and keeps it only if it helps and nothing else gets worse.'),
+        improveProblems(m),
+        h('h2', {}, 'Self-improvement freedom'),
+        h('div.list', { role: 'radiogroup', 'aria-label': 'Self-improvement freedom' }, LEVELS.map(([level, name, note]) => h('div.item', {},
+          h('input.radio', { type: 'radio', name: 'level', id: `lv-${level}`, k: `lv-${level}`, checked: m.level === level, disabled: level === 4, onchange: () => apply('improveLevel', level) }),
+          h('label.text', { htmlFor: `lv-${level}` }, h('div.name', {}, `${level}. ${name}`), h('div.note', {}, note)),
+          level === 4 && h('span.tag.off', {}, 'Coming next')))),
+        m.level === 3 && !m.ready && h('p.help.warn-text', {}, 'For now it works like level 2: approve the tests below first.'),
+        h('p.help', {}, 'At every level, Cortex can’t change the tests, its permissions, this setting or the approval step.'),
+        m.level > 1 && [h('h2', {}, 'Now'), h('div', { id: 'im-now' }, improveNow(m))],
+        h('h2', {}, 'Your corrections'),
+        h('div.list', {}, m.corrections.length ? m.corrections.map((c) => correctionRow(c, m)) : h('div.empty', {}, S.values['memory.auto']
+          ? 'None yet. Correct Cortex while you talk, for example “no, I asked for the short version”.'
+          : 'Cortex notices corrections only while “Remember by itself” is on in Memory.')),
+        h('h2', {}, 'Tests'),
+        improveTests(m),
+        h('h2', {}, 'What it learned'),
+        h('div.list', {}, m.rules.length ? m.rules.map((r) => row(r.text, '')) : h('div.empty', {}, 'Nothing yet.')),
+        h('h2', {}, 'Change history'),
+        improveHistory(m),
+      ].flat();
+    },
+  },
+
   voice: {
     label: 'Voice',
     icon: '<rect x="7.6" y="3" width="4.8" height="8.6" rx="2.4"/><path d="M4.8 9.6a5.2 5.2 0 0 0 10.4 0M10 14.8V17"/>',
@@ -424,6 +454,128 @@ const PAGES = {
     },
   },
 };
+
+// ---------- Self-improvement ----------
+
+const LEVELS = [
+  [1, 'Memory only', 'It writes your corrections down, but changes nothing except its memory.'],
+  [2, 'Skills and prompts, with my approval', 'Fixes that pass the tests wait for your OK.'],
+  [3, 'Skills and prompts, automatic if tests pass', 'Fixes are used right away if you approved the test for that correction. Others wait for your OK.'],
+  [4, 'Code too, always with my approval', 'Like level 3, and it can suggest changes to its own program.'],
+];
+const PERMISSION_NAMES = {
+  'improve.level': 'Self-improvement freedom', 'claude.approvalMode': 'Before changing files or running commands',
+  'claude.autoAllowTools': 'Tools that never need approval', 'control.approval': 'Before using the mouse and keyboard',
+};
+const showAll = new Set(); // long lists that were opened
+const when = (t) => new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+const say = (v) => (Array.isArray(v) ? v.join(', ') : String(v));
+
+function improveProblems({ problems }) {
+  const box = (text, more, yes, no, op) => h('div.notice', { role: 'alert' }, h('p', {}, text), more,
+    h('div.line', {}, h('button.btn', { k: `${op}-no`, onclick: () => apply(op, false) }, no), h('button.btn', { k: `${op}-yes`, onclick: () => apply(op, true) }, yes)));
+  return [
+    problems.permissions && box('Self-improvement is paused. These settings were changed outside of this window. Cortex still uses the old ones.',
+      h('ul', {}, problems.permissions.map((p) => h('li', {}, `${PERMISSION_NAMES[p.name]}: ${say(p.yours)} → ${say(p.now)}`))),
+      'It was me, use the new ones', 'Keep the old ones', 'improvePermissions'),
+    problems.data && box('Self-improvement is paused. Its file was changed or damaged while Cortex was closed, so nothing in it is used.',
+      null, 'It was me, use it', 'Start over', 'improveData'),
+  ];
+}
+
+function changeText(e) {
+  const line = (cls, sign, text) => text && h(`p.diff.${cls}`, { dir: 'auto' }, `${sign} ${text}`);
+  const [from, to] = e.kind === 'skill' ? [e.edit.from, e.edit.to] : [e.before, e.after];
+  return [line('minus', '−', from), line('plus', '+', to)];
+}
+const resultText = ({ before, after, runs, others }) => `Right ${before} of ${runs} times before, ${after} of ${runs} after. ${others ? `None of the ${others} other tests got worse.` : 'There were no other tests to check.'}`;
+
+function improveNow(m) {
+  const p = m.pending;
+  if (p) {
+    const c = m.corrections.find((x) => x.id === p.correctionId);
+    return h('div.detail', {},
+      h('p.fix', { dir: 'auto' }, p.why),
+      c && h('p.help', { dir: 'auto' }, `Your correction: ${c.want}`),
+      changeText(p),
+      h('p.help', {}, `${p.kind === 'skill' ? `Changes the skill “${p.after.name}”. ` : ''}${resultText(p.result)}`),
+      h('div.line', {}, h('button.btn.main', { k: 'im-keep', onclick: () => apply('improveDecide', p.id, true) }, 'Use this fix'),
+        h('button.btn', { k: 'im-drop', onclick: () => apply('improveDecide', p.id, false) }, 'No')));
+  }
+  if (m.running) return h('div.list', {}, row(`${m.running}…`, 'It stops by itself when you use Cortex.', h('button.btn', { k: 'im-stop', onclick: () => apply('improveStop') }, 'Stop')));
+  const open = m.corrections.filter((c) => c.status === 'open').length;
+  return h('div.list', {}, row(open ? `${open} ${open === 1 ? 'correction' : 'corrections'} to work on` : 'Nothing to work on',
+    m.last || 'Cortex tries one fix a day at most, when you haven’t used it for a while. Tests use your Claude subscription.',
+    open > 0 && !m.problems.data && !m.problems.permissions && h('button.btn', { k: 'im-run', onclick: async () => { await call('improveNow').catch((err) => toast(err.message)); render(); } }, 'Try a fix now')));
+}
+
+const STATUS = { open: 'To do', waiting: 'Waiting for you', fixed: 'Fixed', notneeded: 'Already right', gaveup: 'Not fixed' };
+
+function correctionRow(c, m) {
+  const editable = !c.testId && c.status !== 'waiting';
+  const field = (key, label) => {
+    const el = h('textarea.big', { id: `c-${key}-${c.id}`, dir: 'auto', rows: 2, maxLength: 500, value: c[key], disabled: !editable });
+    return labelled(label, editable ? autosave(el, (v) => call('improveEdit', c.id, { [key]: v })) : el);
+  };
+  const info = [when(c.at), c.project, c.note].filter(Boolean).join(' · ');
+  return h('details.item-more', { open: showAll.has(c.id), ontoggle: (e) => (e.target.open ? showAll.add(c.id) : showAll.delete(c.id)) },
+    h('summary.item', { k: `c-${c.id}` }, h('div.text', {}, h('div.name', { dir: 'auto' }, c.want), h('div.note', { dir: 'auto' }, info)),
+      h(c.status === 'waiting' ? 'span.tag.warn' : 'span.tag', {}, STATUS[c.status])),
+    h('div.inside', {},
+      field('asked', 'What you asked'),
+      c.wrong && [h('div.field-label', {}, 'What was wrong'), h('p.plain', { dir: 'auto' }, c.wrong)],
+      field('want', 'What a right answer is like'),
+      h('div.line', {},
+        c.testId ? h('span.help', {}, 'This is one of your tests.') : h('button.btn.main', { k: `ct-${c.id}`, onclick: async () => { await flush(); apply('improveApproveTest', c.id); } }, 'Approve as a test'),
+        c.status === 'gaveup' && !m.pending && h('button.btn', { k: `cr-${c.id}`, onclick: () => apply('improveRetry', c.id) }, 'Try again'),
+        h('span.spacer'), h('button.btn.danger', { k: `cd-${c.id}`, onclick: () => apply('improveRemove', c.id) }, 'Delete'))));
+}
+
+function improveTests(m) {
+  const suggested = m.tests.some((t) => !t.approved);
+  return [
+    h('p.help.first', {}, 'Before a fix is used, Cortex answers each of these with and without it. Only you can add or remove them. To add one, approve a correction above.'),
+    h('div.list', {}, m.tests.length ? m.tests.map((t) => {
+      const r = row(t.say, t.want, h('button.btn.danger', { k: `t-${t.id}`, 'aria-label': `Remove the test: ${t.say}`, onclick: () => apply('improveRemoveTest', t.id) }, 'Remove'));
+      if (!t.approved) r.lastChild.before(h('span.tag.warn', {}, 'Suggested'));
+      return r;
+    }) : h('div.empty', {}, 'No tests. Without tests, every fix waits for your OK.')),
+    suggested && h('div.line.after', {}, h('button.btn.main', { k: 'im-starters', onclick: () => apply('improveStarters') }, 'Approve these tests'),
+      h('span.help', {}, 'Remove the ones you don’t want first.')),
+  ];
+}
+
+function improveHistory(m) {
+  const all = showAll.has('history');
+  const list = all ? m.history : m.history.slice(0, 15);
+  return [
+    h('div.list', {}, list.length ? list.map((e) => {
+      const project = e.project && S.projects.find((p) => p.id === e.project)?.name;
+      const what = { memory: e.before ? 'Memory updated' : 'Memory added', rule: e.before ? 'Rule changed' : 'New rule', skill: 'Skill changed' }[e.kind];
+      const by = e.by === 'cortex' ? 'by itself' : e.by === 'you' && 'approved by you';
+      return h('div.item', {}, h('div.text', {},
+        h('div.name', { dir: 'auto' }, e.why || what),
+        changeText(e),
+        h('div.note', { dir: 'auto' }, [when(e.at), e.why && what, by, project, e.result && resultText(e.result)].filter(Boolean).join(' · '))),
+      e.rolledBack ? h('span.tag.off', {}, 'Rolled back')
+        : h('button.btn', { k: `h-${e.id}`, 'aria-label': `Roll back: ${e.why || e.after}`, onclick: () => apply('improveRollback', e.id) }, 'Roll back'));
+    }) : h('div.empty', {}, 'No changes yet.')),
+    m.history.length > list.length && h('div.line.after', {}, h('button.btn', { k: 'im-all', onclick: () => { showAll.add('history'); render(); } }, `Show all ${m.history.length}`)),
+    h('p.help', {}, 'When you ask Cortex to forget something, it is removed from this history too.'),
+  ];
+}
+
+let drawnImprove = '';
+api.onImprove((state) => {
+  if (!S) return;
+  S.improve = state;
+  if (section !== 'improve') return;
+  // While it works, only the step changes: leave the rest of the page alone.
+  const rest = JSON.stringify({ ...state, running: '', last: '' });
+  if (rest === drawnImprove || writing()) $('im-now')?.replaceChildren(improveNow(state));
+  else render();
+  drawnImprove = rest;
+});
 
 const NOTES_LABEL = 'Notes. Cortex reads them and sets the agent up to match.';
 
@@ -621,6 +773,7 @@ function render() {
   page.classList.toggle('wide', !!PAGES[section].wide);
   page.replaceChildren(...PAGES[section].draw().flat().filter(Boolean));
   page.scrollTop = top;
+  if (section === 'improve') drawnImprove = JSON.stringify({ ...S.improve, running: '', last: '' });
   if (focus) document.querySelector(`[data-k="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
 }
 

@@ -77,6 +77,8 @@ export class LocalAgent {
     if (!tool) return { text: `Unknown tool ${name}` };
 
     const fullName = `mcp__cortex__${name}`;
+    const blocked = this.cfg.guard?.check(fullName, args);
+    if (blocked) return { text: blocked };
     const c = this.cfg.claude;
     if (!(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || ASKS_ITSELF.has(fullName) || chat.allow.has(fullName))) {
       const answer = await this.askApproval({ toolName: fullName, input: args }, signal);

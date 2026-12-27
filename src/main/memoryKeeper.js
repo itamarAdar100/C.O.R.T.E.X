@@ -24,8 +24,16 @@ export const KEEPER_SCHEMA = {
         required: ['fact', 'replaces'],
       },
     },
+    corrections: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { asked: { type: 'string' }, wrong: { type: 'string' }, want: { type: 'string' } },
+        required: ['asked', 'wrong', 'want'],
+      },
+    },
   },
-  required: ['memories'],
+  required: ['memories', 'corrections'],
 };
 
 export const KEEPER_PROMPT = `
@@ -58,7 +66,15 @@ Rules:
   complete up-to-date fact, keeping details that are still true. Otherwise use "".
 - Ids starting with P are the open project's own memory, G is the general one. While a project is open, G can't be
   changed: if a G fact is out of date, write the up-to-date fact with "replaces": "".
-- Most conversations have nothing worth saving. Then return {"memories": []}.
+- Most conversations have nothing worth saving. Then "memories" is [].
+
+Also list in "corrections" where the USER told the assistant that it did something wrong or should have done it differently:
+- "asked": the request the assistant got wrong, complete enough to be asked again in a new conversation, in the user's words
+- "wrong": what was wrong with the answer, in a few words
+- "want": what a right answer to that request has to be like, so that someone else could check it
+- Only for how the assistant works or answers. Not for a fact about the user (that is a memory), a change of mind, a follow-up
+  question, a mistake in speech recognition, or something the user says about other people or programs.
+- No passwords, codes, or ID and card numbers. Write in the language of the USER. Usually there are none; then use [].
 Answer only with the JSON.
 `.trim();
 
@@ -75,13 +91,15 @@ const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
 export class MemoryKeeper {
   // extract: async ({ local, system, prompt, schema, signal }) => { memories }. `local` is the model id of the
   // local model to use, or null for Claude. onSaved: ([{ fact, scope, replaced }]) => void.
+  // onCorrections([{ asked, wrong, want }], { local, project }): the user corrected the assistant (see improve.js).
   // onTurn({ user, assistant, project }): one finished turn of a live conversation.
-  constructor(cfg, { memory, projects, extract, onSaved, onTurn }) {
+  constructor(cfg, { memory, projects, extract, onSaved, onCorrections, onTurn }) {
     this.cfg = cfg.memory;
     this.memory = memory;
     this.projects = projects;
     this.extract = extract;
     this.onSaved = onSaved;
+    this.onCorrections = onCorrections;
     this.onTurn = onTurn;
     this.pending = [];
     this.live = new Map(); // turn -> { user, assistant } of the running Gemini conversation
@@ -167,6 +185,7 @@ export class MemoryKeeper {
       }
       this.pending = this.pending.filter((e) => !batch.includes(e));
       this.#apply(out.memories, project, known);
+      if (Array.isArray(out.corrections) && out.corrections.length) this.onCorrections?.(out.corrections, { local, project });
     }
   }
 

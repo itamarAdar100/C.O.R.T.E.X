@@ -1,0 +1,169 @@
+// What Cortex may never change by itself, whatever the approval settings are: its own program (with its tests and the
+// approval step), its settings, the self-improvement data, and Claude Code's permission files.
+// Its memory stays open to it. Reading is not blocked for Claude Code's Read, Glob and Grep.
+//
+// Every tool call passes here first. File tools name their file, so those are certain. A shell command is only text:
+// the usual ways to write a path are recognised, a disguised one may not be. improve.js notices such a change afterwards.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const READ_ONLY = new Set(['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'TodoWrite', 'TaskOutput', 'TaskStop']);
+const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+const SHELLS = new Set(['Bash', 'PowerShell', 'Monitor']);
+// Claude Code takes permissions, hooks and tool rights from these, in a project or in the home folder.
+const CLAUDE_FILES = /\/\.claude\/(?:settings(?:\.[^/]*)?\.json|(?:skills|agents|commands|hooks|plugins)(?:\/|$))/;
+const REMOVES = /(?:^|[\s;&|(])(?:rm|del|erase|rd|rmdir|ri|mv|move|ren|rename|remove-item|move-item|rename-item)(?=\s)/;
+// After these, a bare word that happens to be the program folder's name ("cortex") is only a word.
+const ONLY_WORDS = /^(?:echo|printf|write-output|write-host|grep|rg|findstr|select-string|npm|pip|winget|git)$/;
+const CHANGES_FOLDER = new Set(['cd', 'chdir', 'pushd', 'sl', 'set-location', 'push-location']);
+
+export class Guard {
+  constructor({ appDir, dataDir, home = os.homedir(), env = process.env, platform = process.platform }) {
+    this.win = platform === 'win32';
+    this.path = this.win ? path.win32 : path.posix;
+    this.real = platform === process.platform; // links can be followed only on the system itself
+    this.home = home;
+    this.vars = {
+      home, userprofile: home,
+      appdata: env.APPDATA || this.path.join(home, 'AppData', 'Roaming'),
+      localappdata: env.LOCALAPPDATA || this.path.join(home, 'AppData', 'Local'),
+    };
+    const both = (p) => [...new Set([this.#norm(p), this.#norm(this.#follow(p))])];
+    this.roots = [...both(appDir), ...both(dataDir), ...both(this.path.join(home, '.claude.json'))];
+    this.open = both(this.path.join(dataDir, 'memory'));
+  }
+
+  // One way to write each path: forward slashes, and on Windows lower case, without trailing dots or stream names.
+  #norm(p) {
+    let s = this.path.normalize(p);
+    if (this.win) {
+      s = s.replace(/^\\\\[?.]\\/, '').toLowerCase().split(/[\\/]/)
+        .map((x, i) => (i ? x.replace(/:.*$/, '').replace(/(?<=[^.])[. ]+$/, '') : x)).join('/');
+    }
+    return s.length > 1 ? s.replace(/\/+$/, '') : s;
+  }
+
+  // Where a path really leads, also when its last part doesn't exist yet.
+  #follow(p) {
+    if (!this.real) return p;
+    const rest = [];
+    for (let dir = p; ;) {
+      try { return this.path.join(fs.realpathSync.native(dir), ...rest); } catch { /* look at its folder */ }
+      const up = this.path.dirname(dir);
+      if (up === dir) return p;
+      rest.unshift(this.path.basename(dir));
+      dir = up;
+    }
+  }
+
+  #inside(p, roots) {
+    return roots.some((r) => p === r || p.startsWith(`${r}/`));
+  }
+
+  isProtected(file, cwd = this.home) {
+    const full = this.path.resolve(cwd, file);
+    return [full, this.#follow(full)].some((x) => {
+      const p = this.#norm(x);
+      return CLAUDE_FILES.test(p) || (this.#inside(p, this.roots) && !this.#inside(p, this.open));
+    });
+  }
+
+  // "~/x", "%APPDATA%\x", "$env:APPDATA\x", "$HOME/x", "/c/Users/x" -> the full path.
+  #expand(text) {
+    let s = text
+      .replace(/%(\w+)%|\$\{(?:env:)?(\w+)\}|\$(?:env:)?(\w+)/gi, (all, a, b, c) => this.vars[(a || b || c).toLowerCase()] ?? all)
+      .replace(/(^|[\s"'=;(,])~(?=[\\/]|[\s"';)]|$)/g, (_all, before) => before + this.home);
+    if (this.win) s = s.replace(/(^|[\s"'=;(,])\/(?:mnt\/)?([a-z])\/(?=\w)/gi, '$1$2:/');
+    return s;
+  }
+
+  // The words of a command, with quoted parts kept together.
+  #words(text) {
+    return [...text.matchAll(/(?:"[^"]*"|'[^']*'|[^\s"';|&<>(),`])+/g)]
+      .flatMap(([w]) => {
+        const bare = w.replace(/["']/g, '');
+        const value = /^[-/\w]+[=:](?![\\/])(.+)$/.exec(bare)?.[1]; // --file=x
+        // A quoted script has its own words: powershell -c "del x"
+        return [bare, ...(value ? [value] : []), ...(/["'].*\s.*["']/.test(w) ? bare.split(/[\s;|&<>(),]+/).filter(Boolean) : [])];
+      });
+  }
+
+  // "AppData/Roaming/cor*": could it mean something protected?
+  #wildcard(p) {
+    const parts = p.split('/').map((x) => (/[*?[]/.test(x)
+      ? new RegExp(`^${x.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\[[^\]]*\]?/g, '.').replace(/\*+/g, '.*').replace(/\?/g, '.')}$`)
+      : x));
+    return this.roots.some((r) => {
+      const root = r.split('/');
+      return parts.length >= root.length && root.every((x, i) => (parts[i] instanceof RegExp ? parts[i].test(x) : parts[i] === x));
+    });
+  }
+
+  // cwd null: text typed on the screen, where only full paths can be judged.
+  mentions(text, cwd) {
+    const expanded = this.#expand(text);
+    const flat = (this.win ? expanded.toLowerCase().replace(/[\\/]+/g, '/') : expanded).replace(/["'`^]/g, '');
+    // The path itself, also with spaces and no quotes.
+    for (const r of this.roots) {
+      for (let i = flat.indexOf(r); i !== -1; i = flat.indexOf(r, i + 1)) {
+        const tail = /^[^\s;|&<>(),]*/.exec(flat.slice(i + r.length))[0];
+        if (/^[\w.-]/.test(tail)) continue; // "cortex-old"
+        if (!this.#inside(this.#norm(r + tail), this.open)) return true;
+      }
+    }
+    let at = cwd;
+    let changing = false;
+    const removes = REMOVES.test(expanded.toLowerCase());
+    if (at && this.#inside(this.#norm(at), this.roots) && !this.#inside(this.#norm(at), this.open)) return true;
+    const words = expanded.split(/[;&|\r\n]+/).flatMap((part) => {
+      const list = this.#words(part);
+      const harmless = ONLY_WORDS.test(list[0]?.toLowerCase());
+      return list.map((word, i) => ({ word, bare: harmless && !/[\\/.*?]/.test(word) && !/^-\w$/.test(list[i - 1] || '') }));
+    });
+    for (const { word, bare } of words) {
+      if (bare) continue;
+      if (CHANGES_FOLDER.has(word.toLowerCase())) { changing = true; continue; }
+      if (!at && !this.path.isAbsolute(word)) continue;
+      if (/^-|^https?:/.test(word)) continue;
+      const full = this.path.resolve(at || this.home, word);
+      if (this.isProtected(full)) return true;
+      const p = this.#norm(full);
+      if (/[*?[]/.test(word) && this.#wildcard(p)) return true;
+      if (changing) at = full;
+      else if (removes && /[\\/~.]|^\w:/.test(word) && this.roots.some((r) => r.startsWith(p === '/' ? p : `${p}/`))) return true; // a folder around it
+      changing = false;
+    }
+    return false;
+  }
+
+  // Why this tool call is not allowed, or null. name: with or without mcp__cortex__.
+  check(name, input = {}, cwd = this.home) {
+    const blocked = 'Cortex\'s own program, settings, tests and permissions can\'t be changed or opened by Cortex, only by the user. Do not try another way; tell the user.';
+    if (READ_ONLY.has(name)) return null;
+    if (FILE_TOOLS.has(name)) return this.isProtected(String(input?.file_path || input?.notebook_path || ''), cwd) ? blocked : null;
+    if (SHELLS.has(name)) return this.mentions(String(input?.command || ''), cwd) ? blocked : null;
+    if (/^(?:mcp__cortex__)?(?:open|act)$/.test(name)) {
+      const texts = input?.steps ? input.steps.map((s) => s.text) : [input?.target];
+      return texts.some((t) => t && this.mentions(String(t), null)) ? blocked : null;
+    }
+    // Tools of services you connected: any input that is a path.
+    if (/^mcp__(?!cortex__)/.test(name)) {
+      const strings = [];
+      JSON.stringify(input, (_k, v) => { if (typeof v === 'string' && v.length < 1000 && !v.includes('\n')) strings.push(v); return v; });
+      return strings.some((s) => /[\\/]/.test(s) && this.isProtected(this.#expand(s.replace(/^file:\/{2,3}/, this.win ? '' : '/')), cwd)) ? blocked : null;
+    }
+    return null;
+  }
+}
+
+// For the Claude Agent SDK. A hook also counts where a permission rule or "never ask" would let the tool through,
+// and for sub-agents.
+export const guardHooks = (guard) => (guard ? {
+  PreToolUse: [{
+    hooks: [async ({ tool_name: name, tool_input: input, cwd }) => {
+      const why = guard.check(name, input, cwd);
+      return why ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } } : {};
+    }],
+  }],
+} : {});
