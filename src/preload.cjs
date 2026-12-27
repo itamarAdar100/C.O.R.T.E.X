@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld('cortex', {
   onReset: on('agent:reset'),
   onLive: on('live:event'),
   onMemorySaved: on('memory:saved'),
+  onImproveNote: on('improve:note'),
   onAudio: on('tts:audio'),
   onStopAudio: on('tts:stop'),
   onApproval: on('approval:request'),

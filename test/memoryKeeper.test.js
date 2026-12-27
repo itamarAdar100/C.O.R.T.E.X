@@ -198,3 +198,12 @@ test('a local model is asked for JSON without thinking out loud', async () => {
   assert.equal(await agent.askJson(ask), null);
   server.close();
 });
+
+test('corrections go to self-improvement, with the model and project they came from', async () => {
+  const t = setup(() => ({ memories: [], corrections: [{ asked: 'a', wrong: 'b', want: 'c' }] }));
+  const got = [];
+  t.keeper.onCorrections = (items, from) => got.push([items, from.local]);
+  t.keeper.add({ user: 'no, I meant c', local: 'qwen3:8b' });
+  await t.keeper.flush();
+  assert.deepEqual(got, [[[{ asked: 'a', wrong: 'b', want: 'c' }], 'qwen3:8b']]);
+});

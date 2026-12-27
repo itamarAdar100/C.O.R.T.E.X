@@ -23,6 +23,8 @@ export class MemoryStore {
     this.globalFile = path.join(globalDir, 'global.md');
     this.projects = projects; // ProjectManager, for the active project's memory file
     this.forgets = 0; // how often something was deleted (see memoryKeeper.js)
+    this.onChange = null; // ({ before, after, scope, project }): a line was added or replaced (see improve.js)
+    this.onForget = null; // (lines): deleted for good
   }
 
   // p: the project, when it isn't the active one.
@@ -48,7 +50,7 @@ export class MemoryStore {
   }
 
   // Returns false if there was nothing new to save.
-  add(fact, scope, project) {
+  add(fact, scope, project, before = null) {
     const f = this.file(scope, project);
     const clean = fact.replace(/\s+/g, ' ').trim();
     if (!clean) return false;
@@ -56,7 +58,9 @@ export class MemoryStore {
     if (!fs.existsSync(f)) fs.writeFileSync(f, HEADER[scope]);
     if (this.read(scope, project).some((l) => bare(l) === clean.toLowerCase())) return false;
     const text = fs.readFileSync(f, 'utf8');
-    fs.appendFileSync(f, `${text && !text.endsWith('\n') ? '\n' : ''}${dated(clean)}\n`);
+    const line = dated(clean);
+    fs.appendFileSync(f, `${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`);
+    this.onChange?.({ before, after: line.slice(2), scope, project: scope === 'project' ? project || this.projects.active : null });
     return true;
   }
 
@@ -70,7 +74,19 @@ export class MemoryStore {
       lines.splice(i, 1);
       fs.writeFileSync(f, lines.join('\n'));
     }
-    return this.add(fact, scope, project) || i !== -1;
+    return this.add(fact, scope, project, i !== -1 ? oldLine : null) || i !== -1;
+  }
+
+  // Undoes a change: puts `line` (null: nothing) in place of `now`, word for word. False if `now` isn't there.
+  restore(now, line, scope, project) {
+    const f = this.file(scope, project);
+    const lines = f && fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split(/\r?\n/) : [];
+    const i = lines.indexOf(`- ${now}`);
+    if (i === -1) return false;
+    lines.splice(i, 1, ...(line === null ? [] : [`- ${line}`]));
+    fs.writeFileSync(f, lines.join('\n'));
+    this.forgets++;
+    return true;
   }
 
   // Removes exactly this line (as returned by read).
@@ -83,12 +99,14 @@ export class MemoryStore {
     lines.splice(i, 1);
     fs.writeFileSync(f, lines.join('\n'));
     this.forgets++;
+    this.onForget?.([line]);
     return true;
   }
 
   // In a project, its own memory comes first; the global one is touched only if nothing matched there.
   forget(text) {
     let removed = 0;
+    const gone = [];
     const needle = text.toLowerCase().trim();
     if (!needle) return 0;
     for (const scope of ['project', 'global']) {
@@ -98,9 +116,13 @@ export class MemoryStore {
       const lines = fs.readFileSync(f, 'utf8').split(/\r?\n/);
       const kept = lines.filter((l) => !(l.startsWith('- ') && l.toLowerCase().includes(needle)));
       removed += lines.length - kept.length;
+      gone.push(...lines.filter((l) => !kept.includes(l)).map((l) => l.slice(2)));
       fs.writeFileSync(f, kept.join('\n'));
     }
-    if (removed) this.forgets++;
+    if (removed) {
+      this.forgets++;
+      this.onForget?.(gone);
+    }
     return removed;
   }
 
@@ -118,8 +140,9 @@ export class MemoryStore {
   }
 
   // Text added to every brain's instructions, so it always "remembers".
-  promptBlock(maxChars = 4000) {
-    const all = { global: this.read('global'), project: this.read('project') };
+  // active: the project to include, or null for none.
+  promptBlock(maxChars = 4000, active = this.projects.active) {
+    const all = { global: this.read('global'), project: active ? this.read('project', active) : [] };
     // Too much to fit: keep the newest facts of both, and leave the project up to half the room.
     const newest = (lines, room) => {
       let from = lines.length;
@@ -130,9 +153,9 @@ export class MemoryStore {
     const p = newest(all.project, Math.max(maxChars / 2, maxChars - size(all.global)));
     const g = newest(all.global, maxChars - size(p));
     let out = '';
-    if (g.length) out += `\nWhat you remember about the user${this.projects.active ? ' in general' : ' (long-term memory)'}:\n${g.map((l) => `- ${l}`).join('\n')}\n`;
+    if (g.length) out += `\nWhat you remember about the user${active ? ' in general' : ' (long-term memory)'}:\n${g.map((l) => `- ${l}`).join('\n')}\n`;
     if (p.length) out += `\nWhat you remember in the current project. Where it differs from the general memory, this counts:\n${p.map((l) => `- ${l}`).join('\n')}\n`;
-    if (this.projects.active) out += '\nThis project has its own memory: what you save now is remembered only in this project.\n';
+    if (active) out += '\nThis project has its own memory: what you save now is remembered only in this project.\n';
     if (g.length + p.length < all.global.length + all.project.length) out += '(…older facts are in memory too; use memory_search)\n';
     return out;
   }

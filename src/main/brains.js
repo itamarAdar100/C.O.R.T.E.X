@@ -171,6 +171,14 @@ export class Brains {
     return agent ? agent.askJson(ask) : this.claude.askJson({ ...ask, model: this.cfg.memory.model });
   }
 
+  // One question without tools or a conversation, for self-improvement. local: as above.
+  ask({ local, ...ask }) {
+    if (!local) return this.claude.askJson(ask);
+    const m = this.all.find((x) => x.id === local && x.type === 'ollama');
+    if (!m) throw new Error(`${local} is not available.`);
+    return new LocalAgent(this.cfg, { model: m.model }).askJson(ask);
+  }
+
   async findModel(query) {
     const m = matchModel(query, this.models);
     if (m) return m;

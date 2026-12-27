@@ -1,7 +1,7 @@
 // The full-screen settings window: what it may read and change. Everything takes effect at once.
 // Its page is src/renderer/settings.*; API keys go in but are never sent back to it.
 import path from 'node:path';
-import { saveKey, saveSection, saveTopLevel, resolveStt } from './config.js';
+import { isPermission, saveKey, saveSection, saveTopLevel, resolveStt } from './config.js';
 import { synthesize } from './voice.js';
 import { LIMITS } from './agents.js';
 import { SERVICES, checkAddress, detectService } from './modelBridge.js';
@@ -80,6 +80,8 @@ export class SettingsWindow {
     app.electron.ipcMain.handle('settings:call', async (e, op, ...args) => {
       if (e.sender !== this.win?.webContents) throw new Error('Only the settings window can do this.');
       try {
+        // Cortex could be the one clicking.
+        if (this.app.controlling?.() && !['load', 'readProject', 'close'].includes(op)) throw new Error('Cortex is using the screen. Stop it first (press Esc twice).');
         if (!Object.hasOwn(this.ops, op)) throw new Error(`Unknown action "${op}".`);
         const result = await this.ops[op](...args);
         return { state: this.state(), result };
@@ -126,6 +128,11 @@ export class SettingsWindow {
     this.win?.webContents.send('settings:agents', this.app.team.state());
   }
 
+  // The state of self-improvement changed by itself.
+  improveChanged() {
+    this.win?.webContents.send('settings:improve', this.app.improver.state());
+  }
+
   minimize() {
     this.win?.minimize();
   }
@@ -155,6 +162,7 @@ export class SettingsWindow {
       services: Object.entries(SERVICES).map(([id, { label }]) => [id, label]),
       agents: this.app.team.state(),
       agentLimits: LIMITS,
+      improve: this.app.improver?.state(),
       memory: { global: memory.read('global'), project: projects.active ? memory.read('project') : [] },
       startsWithWindows: startsWithWindows.get(),
       hotkeys: cfg.hotkeys,
@@ -171,11 +179,13 @@ export class SettingsWindow {
     load: async () => { await this.app.brains.refresh(); },
 
     set: (key, value) => {
-      const { cfg, pilot, onChange } = this.app;
+      const { cfg, pilot, improver, onChange } = this.app;
       if (!Object.hasOwn(RULES, key) || !RULES[key](value)) throw new Error(`"${key}" can't be set to that.`);
       if (value === 'groq' && !cfg.keys.groq) throw new Error('Add a Groq key first.');
       const [section, name] = key.split('.');
-      saveSection(cfg, section, { [name]: value });
+      const save = () => saveSection(cfg, section, { [name]: value });
+      if (isPermission(key) && improver) improver.changePermission(save);
+      else save();
       if (key === 'stt.provider') {
         cfg.sttChoice = value;
         resolveStt(cfg);
@@ -345,6 +355,24 @@ export class SettingsWindow {
 
     addMemory: (fact) => { this.app.memory.save(String(fact), 'global'); },
     removeMemory: (scope, line) => { this.app.memory.remove(line, scope === 'project' ? 'project' : 'global'); },
+
+    // Self-improvement. Cortex itself has no way to call these.
+    improveLevel: (level) => {
+      if (![1, 2, 3].includes(level)) throw new Error('This level does not exist.');
+      this.app.improver.setLevel(level);
+    },
+    improveStarters: () => this.app.improver.approveStarters(),
+    improveApproveTest: (id) => this.app.improver.approveTest(id),
+    improveRemoveTest: (id) => this.app.improver.removeTest(id),
+    improveEdit: (id, patch) => this.app.improver.editCorrection(id, patch),
+    improveRemove: (id) => this.app.improver.removeCorrection(id),
+    improveRetry: (id) => this.app.improver.retry(id),
+    improveDecide: (id, keep) => this.app.improver.decide(id, keep === true),
+    improveRollback: (id) => this.app.improver.rollback(id),
+    improvePermissions: (keep) => this.app.improver.resolvePermissions(keep === true),
+    improveData: (keep) => this.app.improver.resolveData(keep === true),
+    improveNow: () => { this.app.improver.run(); }, // goes on by itself; the page follows it
+    improveStop: () => this.app.improver.stop(),
 
     startWithWindows: (on) => this.app.startsWithWindows.set(!!on),
     link: (name) => { if (Object.hasOwn(LINKS, name)) this.app.electron.shell.openExternal(LINKS[name]); },

@@ -1,6 +1,6 @@
 // Cortex main process: the floating orb window, hotkeys, tray, and the bridge
 // between the renderer (mic, animation, panel) and Claude + voice services.
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, Tray, nativeImage, screen, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, Tray, nativeImage, safeStorage, screen, session, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +17,8 @@ import { ChatStore } from './chats.js';
 import { AgentTeam } from './agents.js';
 import { ModelBridge } from './modelBridge.js';
 import { MemoryKeeper } from './memoryKeeper.js';
+import { Improver } from './improve.js';
+import { VOICE_PROMPT } from './agent.js';
 import { ProjectManager, projectTools, parseProjectCommand, parseRemember, splitEverywhere } from './projects.js';
 import { SettingsWindow, instructionsBlock, parseSettingsCommand } from './settings.js';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
@@ -38,6 +40,8 @@ let cursor;
 let projects;
 let memory;
 let keeper;
+let improver;
+let lastUsed = Date.now(); // when you last did something with Cortex
 let chats;
 let team; // the agents Cortex manages
 let settings;
@@ -312,8 +316,15 @@ function modelCommand(text) {
   return cmd?.kind === 'switch' && team.find(cmd.query) ? null : cmd;
 }
 
+// You need Cortex now: whatever it does for itself has to wait.
+function used() {
+  lastUsed = Date.now();
+  improver.stop();
+}
+
 // Events from a live (voice-to-voice) model.
 function onLive(e) {
+  used();
   keeper.onLive(e);
   send('live:event', e.type === 'tool' ? { type: 'tool', name: e.name, detail: summarizeInput(e.name, e.input) } : e);
 }
@@ -361,6 +372,7 @@ function registerIpc() {
 
   ipcMain.on('agent:send', async (_e, text) => {
     if (parseQuit(text)) return app.quit();
+    used();
     keeper.busy();
     // A message typed during a live conversation joins it instead of ending it. Live models have
     // their own memory and project tools, so only "switch model" is handled here.
@@ -629,7 +641,22 @@ app.whenReady().then(() => {
     chat: modelId ? chats.current() : null, // agents have their own
     prompt: memory.promptBlock() + projects.promptBlock({ readsFolder: !modelId || brains.handsOn })
       + (modelId ? team.promptBlock({ handsOn: brains.handsOn }) : '')
+      + (modelId ? improver.promptBlock() : '')
       + instructionsBlock(cfg.instructions, modelId),
+  });
+  improver = new Improver(cfg, {
+    dir: path.join(app.getPath('userData'), 'improve'),
+    lock: safeStorage.isEncryptionAvailable()
+      ? { seal: (t) => safeStorage.encryptString(t), open: (b) => safeStorage.decryptString(b) }
+      : { seal: (t) => Buffer.from(t), open: (b) => b.toString() },
+    ask: async (q) => brains.ask(q),
+    // Without the open project: a rule counts everywhere.
+    context: (rules) => `${VOICE_PROMPT}\n${memory.promptBlock(4000, null)}${rules}${instructionsBlock(cfg.instructions)}`,
+    memory,
+    projects,
+    idle: () => Date.now() - lastUsed > cfg.improve.idleMs && !control.active && !brains.current.busy,
+    onNote: (note) => send('improve:note', note),
+    onChange: () => settings?.improveChanged(),
   });
   const bridge = new ModelBridge(cfg);
   team = new AgentTeam(cfg, {
@@ -658,6 +685,7 @@ app.whenReady().then(() => {
     extract: async (ask) => brains.extract(ask),
     onTurn: ({ project, ...said }) => chats.add(chats.current(project), { ...said, by: 'live' }),
     onSaved: (items) => send('memory:saved', items),
+    onCorrections: (items, from) => improver.addCorrections(items, from),
   });
 
   settings = new SettingsWindow({
@@ -665,12 +693,13 @@ app.whenReady().then(() => {
     dataDir: app.getPath('userData'),
     bounds: () => screen.getDisplayMatching(win.getBounds()).bounds,
     cfg, appDir: APP_DIR, brains, projects, chats, showChat, memory, pilot, team, bridge, openProject, interrupt, startsWithWindows,
-    setBrain,
+    setBrain, improver, controlling: () => control.active,
     onOpen: () => setPanel(false),
     onChange: () => { send('config:changed'); send('brain:changed', brains.info()); },
   });
   registerIpc();
   createWindow();
+  setInterval(() => improver.tick(), 5 * 60 * 1000);
   createTray();
 
   keyWatch = input; // hold to talk watches the key release with the same Windows calls
@@ -693,6 +722,7 @@ app.whenReady().then(() => {
 app.on('second-instance', () => send('ui:toggleVisible', { show: true }));
 // Save what is still waiting before closing, but never hold up quitting for long.
 app.on('before-quit', (e) => {
+  improver?.stop();
   if (!keeper?.pending.length) return;
   e.preventDefault();
   win?.hide();

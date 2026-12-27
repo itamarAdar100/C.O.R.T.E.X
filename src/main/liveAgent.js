@@ -392,6 +392,8 @@ export class LiveAgent {
 
     const fullName = `mcp__cortex__${name}`;
     this.emit({ type: 'tool', name: fullName, input: args });
+    const blocked = this.cfg.guard?.check(fullName, args);
+    if (blocked) return blocked;
     const c = this.cfg.claude;
     if (!(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || ASKS_ITSELF.has(fullName) || this.chat.allow.has(fullName))) {
       const answer = await this.askApproval({ toolName: fullName, input: args }, signal);

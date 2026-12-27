@@ -2,6 +2,7 @@
 // screen-control tools, your MCP servers and your sub-agents.
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { newChat, recap } from './chats.js';
+import { guardHooks } from './guard.js';
 
 export const VOICE_PROMPT = `
 You are Cortex (C.O.R.T.E.X - Contextual Orchestration, Reasoning & Task EXecution), a personal assistant
@@ -173,6 +174,7 @@ export class CortexAgent {
           includePartialMessages: true,
           permissionMode: 'default',
           canUseTool: (name, input, opts) => this.#canUseTool(chat, name, input, opts),
+          hooks: guardHooks(this.cfg.guard),
           // Claude Code's own instructions are long and written for Claude.
           systemPrompt: foreign
             ? `${instructions}\nYou work on ${process.platform === 'win32' ? 'Windows' : process.platform} with real tools for files and commands. Your working folder is ${ctx.cwd}. Use absolute paths, and read a file before you change it.`
