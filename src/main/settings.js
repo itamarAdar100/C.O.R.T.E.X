@@ -4,6 +4,7 @@ import path from 'node:path';
 import { saveKey, saveSection, saveTopLevel, resolveStt } from './config.js';
 import { synthesize } from './voice.js';
 import { LIMITS } from './agents.js';
+import { SKILL_LIMITS } from './skills.js';
 import { SERVICES, checkAddress, detectService } from './modelBridge.js';
 
 const bool = (v) => typeof v === 'boolean';
@@ -72,8 +73,8 @@ export async function checkKey(name, key, liveModel, fetchImpl = fetch) {
 }
 
 export class SettingsWindow {
-  // app: { electron: { BrowserWindow, ipcMain, shell }, cfg, appDir, dataDir, brains, projects, chats, showChat, memory, pilot, team, bridge, openProject,
-  //   interrupt, setBrain, startsWithWindows, bounds(): the screen to open on, onOpen, onChange }
+  // app: { electron: { BrowserWindow, ipcMain, shell }, cfg, appDir, dataDir, brains, projects, chats, showChat, memory, pilot, team, bridge,
+  //   connections, skills, openProject, interrupt, setBrain, startsWithWindows, bounds(): the screen to open on, onOpen, onChange }
   constructor(app) {
     this.app = app;
     this.win = null;
@@ -126,12 +127,17 @@ export class SettingsWindow {
     this.win?.webContents.send('settings:agents', this.app.team.state());
   }
 
+  // A connection was tried, signed in to or changed.
+  connectionsChanged() {
+    this.win?.webContents.send('settings:connections', this.app.connections.state());
+  }
+
   minimize() {
     this.win?.minimize();
   }
 
   state() {
-    const { cfg, brains, projects, memory, startsWithWindows } = this.app;
+    const { cfg, brains, projects, memory, startsWithWindows, connections, skills } = this.app;
     const hidden = new Set(cfg.hiddenModels);
     const values = Object.fromEntries(Object.keys(RULES).map((k) => {
       const [a, b] = k.split('.');
@@ -155,6 +161,9 @@ export class SettingsWindow {
       services: Object.entries(SERVICES).map(([id, { label }]) => [id, label]),
       agents: this.app.team.state(),
       agentLimits: LIMITS,
+      connections: connections.state(),
+      skills: skills.list(),
+      skillLimits: SKILL_LIMITS,
       memory: { global: memory.read('global'), project: projects.active ? memory.read('project') : [] },
       startsWithWindows: startsWithWindows.get(),
       hotkeys: cfg.hotkeys,
@@ -342,6 +351,28 @@ export class SettingsWindow {
     updateAgent: (id, patch) => { this.app.team.save(id, patch); },
     readAgentNotes: (id) => this.app.team.setUp(id),
     removeAgent: (id) => { this.app.team.remove(id); },
+
+    // Connections (MCP servers)
+    addConnection: (fields) => this.app.connections.add(fields),
+    checkConnections: (name) => { this.app.connections.check(name && [name]); }, // goes on by itself; the page hears how it went
+    signIn: (name) => { this.app.connections.signIn(name); },
+    connection: (name, on) => { this.app.connections.setOn(name, !!on); },
+    removeConnection: (name) => { this.app.connections.remove(name).catch(() => {}); },
+
+    // Skills. The three that add answer { added: [ids] }, or { choose } when there are several to pick from.
+    createSkill: (fields) => this.app.skills.save(null, fields),
+    updateSkill: (id, patch) => { this.app.skills.save(id, patch); },
+    readSkill: (id) => this.app.skills.read(id),
+    addSkillLink: (link) => this.app.skills.addLink(link),
+    addSkillFile: async (folder) => {
+      const r = await this.app.electron.dialog.showOpenDialog(this.win, folder
+        ? { title: 'Choose the skill’s folder', properties: ['openDirectory'] }
+        : { title: 'Choose a skill', properties: ['openFile'], filters: [{ name: 'Skills', extensions: ['zip', 'skill', 'md'] }] });
+      return r.filePaths[0] ? this.app.skills.addPath(r.filePaths[0]) : { added: [] };
+    },
+    pickSkills: (places) => this.app.skills.pick(places),
+    skill: (id, on) => { this.app.skills.setOn(id, !!on); },
+    removeSkill: (id) => this.app.skills.remove(id, (dir) => this.app.electron.shell.trashItem(dir)),
 
     addMemory: (fact) => { this.app.memory.save(String(fact), 'global'); },
     removeMemory: (scope, line) => { this.app.memory.remove(line, scope === 'project' ? 'project' : 'global'); },

@@ -20,7 +20,7 @@
 - **Optional second voice mode: Gemini 4 Live.** Say *"switch to Gemini"* / *"תעבור לג'מיני"* or pick it in the panel. Gemini hears, thinks and talks by itself, so conversation is faster and you can talk over it. Everything you and it say is written live in the panel. It hands files, code and other big jobs to your agents, and their full answer shows in the panel. Claude stays the default.
 - **Voice in, voice out, Hebrew and English.** It answers in the language you spoke, and each sentence is read aloud as soon as Claude writes it.
 - **Text when you want it.** Right-click the orb (or press `Ctrl+Alt+T`) to open a panel with the live transcript and a typing box. Close it and you're back to the dot.
-- **Settings on a full screen.** Pick which models you can switch to, write instructions for all of them or for one, manage agents, projects and memory, and set the voice, computer control and keys. Open it with the sliders button in the panel, the tray menu, `/settings`, or *"open Cortex settings"* / *"תפתח את ההגדרות של קורטקס"*.
+- **Settings on a full screen.** Pick which models you can switch to, write instructions for all of them or for one, manage agents, connections (MCP servers), skills, projects and memory, and set the voice, computer control and keys. Open it with the sliders button in the panel, the tray menu, `/settings`, or *"open Cortex settings"* / *"תפתח את ההגדרות של קורטקס"*.
 - **Claude Code inside.** It runs on the Claude Agent SDK, so it gets the same tools as Claude Code: files, terminal, web search and fetch, MCP servers and sub-agents.
 - **Controls the computer, fast.** Ask for anything on the screen. The orb turns orange, and an orange cursor of its own clicks, types (Hebrew too), scrolls, drags and opens apps, while your mouse stays where you left it. A separate quick Claude session (Sonnet 5.6) does it, whichever model you talk to. Plain commands such as *"click Save"* / *"תגלול למטה"* start right away.
 - **Press Esc twice to stop it.** If you click something yourself meanwhile, it looks at the screen again before going on.
@@ -91,7 +91,8 @@ Things to try: *"What's on my screen?"*, *"פתח את ספוטיפיי"*, *"Sum
 
 The settings screen covers what most people change, and its changes take effect at once. Everything is stored in `%APPDATA%\cortex\config.json` (tray menu > **Open settings folder**), where you can also change the rest; restart Cortex after editing it by hand. Only put the keys you want to change there. All options, with comments, are in [`src/main/config.js`](src/main/config.js), and [`config.example.json`](config.example.json) shows a sample.
 
-- **Connect MCP servers:** add them under `claude.mcpServers`, in the same shape as Claude Code's `.mcp.json`. MCP servers you already set up in Claude Code (user settings) load too.
+- **Connect MCP servers:** Settings > Connections. Paste what the server's page gives you: its address, its command, a `claude mcp add` line, or JSON. Services that need you to sign in get a **Sign in** button. They are stored under `claude.mcpServers`, in the same shape as Claude Code's `.mcp.json`; you can also add them there by hand. Keys added in Settings go to `%APPDATA%\cortex\.env` as `CORTEX_MCP_…_API_KEY`, and commands that Claude runs never see them. MCP servers you already set up in Claude Code (user settings) load too, but are not shown.
+- **Skills:** Settings > Skills. Get them from a GitHub link, a `.zip`, `.skill` or `SKILL.md` file or a folder, or write your own. They are in `%APPDATA%\cortex\claude-plugin\skills`, in the format of Claude's skills. Cortex keeps only the name, the description and the instructions at the top of `SKILL.md`, so a downloaded skill can't run hooks or approve its own commands.
 - **Agents:** stored under `agents`, with the setup Cortex made from the notes. `model` is the id of the chosen model, or empty when Cortex picks. Local models get a context of `ollama.agentContext` tokens. They follow the same approval settings as Cortex.
 - **Claude Code sub-agents:** define them under `claude.agents`. One example agent, `researcher`, is included.
 - **Models list:** `models` holds the brains with their spoken nicknames (`aliases`), and `brain` is the active one. Any model installed in Ollama shows up automatically, and local models that are not installed are left out. `hiddenModels` lists the ones you unchecked in Settings.
@@ -127,6 +128,8 @@ I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech
 | `src/main/chats.js` | Conversations: each project continues its own, saved in the project's folder |
 | `src/main/projects.js` | Project folders (full Claude Code projects), commands and tools |
 | `src/main/agents.js` | The agents Cortex manages: reads their notes, tells every brain about them, runs their jobs (`use_agent`) |
+| `src/main/connections.js` | Connected services (MCP servers): reads what you paste, tries them, signs in |
+| `src/main/skills.js` | Your skills: adds them from GitHub or files, and stores them as a Claude Code plugin |
 | `src/main/modelBridge.js` | Lets Claude Code run on your own and local models: a translator between API formats, on this PC only |
 | `src/main/brains.js` | Model list, switching, and "switch to …" command parsing (English and Hebrew) |
 | `src/main/localAgent.js` | Open-source brain: Ollama chat with Cortex's tools |

@@ -7,6 +7,8 @@ let section = 'models';
 let insTarget = 'all';
 let projectId = null; // the project shown; 'new' = the form for a new one
 let agentId = null; // the same for agents
+let skillId = null; // and for skills
+let offered = null; // skills found together, to pick from
 
 // ---------- Small helpers ----------
 
@@ -306,6 +308,41 @@ const PAGES = {
     },
   },
 
+  connections: {
+    label: 'Connections',
+    icon: '<path d="M7.5 3v3.5M12.5 3v3.5M5.5 6.5h9V10a4.5 4.5 0 0 1-9 0zM10 14.5V17"/>',
+    draw() {
+      if (S.connections.some((c) => c.status === 'unknown')) setTimeout(() => call('checkConnections').catch(() => {}));
+      return [
+        head('Connections', 'Services and programs that Cortex can use for you, through MCP servers. It picks the right one by itself.'),
+        h('div', { id: 'connections' }, connectionList()),
+        h('h2', {}, 'Add a connection'),
+        addConnection(),
+        h('p.help', {}, 'Claude, your own models and your agents use these. Gemini and local models reach them through Coder. Servers that you already added in Claude Code work too, and are not listed here.'),
+      ];
+    },
+  },
+
+  skills: {
+    label: 'Skills',
+    wide: true,
+    icon: '<path d="M10 3.2 11.7 8.3 16.8 10l-5.1 1.7L10 16.8l-1.7-5.1L3.2 10l5.1-1.7z"/>',
+    draw() {
+      if (skillId !== 'new' && !S.skills.some((s) => s.id === skillId)) skillId = S.skills[0]?.id || 'new';
+      const go = async (id) => { await flush(); skillId = id; offered = null; fromTop(); };
+      return [
+        head('Skills', 'Instructions for a kind of task, such as how you write invoices. Cortex opens a skill by itself when a task fits its description.'),
+        h('div.split', {},
+          h('div.picks', {},
+            h('button.btn', { k: 'new', onclick: () => go('new') }, 'Add a skill'),
+            S.skills.map((s) => h('button.pick', { k: `s-${s.id}`, 'aria-current': s.id === skillId, onclick: () => go(s.id) },
+              h('span', { dir: 'auto' }, s.name), !s.on && h('span.tag.off', {}, 'Off')))),
+          skillId !== 'new' ? skillDetail(S.skills.find((s) => s.id === skillId)) : offered ? pickSkills() : newSkill()),
+        h('p.help', {}, 'Claude, your own models and your agents use these. Gemini and local models give such tasks to Coder.'),
+      ];
+    },
+  },
+
   memory: {
     label: 'Memory',
     icon: '<path d="M5.5 3.5h9v13L10 13.2l-4.5 3.3z"/>',
@@ -523,6 +560,182 @@ api.onAgents((agents) => {
   if (a) $('a-setup')?.replaceWith(agentSetup(a));
 });
 
+// ---------- Connections ----------
+
+const CONNECTION_STATES = {
+  unknown: 'Connecting…', checking: 'Connecting…', 'signing-in': 'Waiting for you to sign in, in the browser…', 'sign-in': 'Needs you to sign in', failed: 'Not connected', off: 'Off',
+};
+
+function connectionList() {
+  if (!S.connections.length) return h('div.list', {}, h('div.empty', {}, 'No connections yet.'));
+  return h('div.list', {}, S.connections.map((c) => {
+    const count = c.tools.length;
+    const state = c.status === 'connected' ? `Connected, ${count} tool${count === 1 ? '' : 's'}` : CONNECTION_STATES[c.status];
+    const id = `c-${c.name}`;
+    const item = h('div.item', {},
+      h('div.text', {},
+        h('div.name', {}, c.name),
+        h('div.note', {}, c.where, c.keys.length > 0 && ` (with ${c.keys.join(', ')})`),
+        h(`div.note${['failed', 'sign-in'].includes(c.status) ? '.warn' : ''}`, { title: c.tools.join(', ') }, [state, c.error].filter(Boolean).join('. ').replace('..', '.'))),
+      ['sign-in', 'signing-in'].includes(c.status) && h(c.status === 'sign-in' ? 'button.btn.main' : 'button.btn', { k: `in-${c.name}`, 'aria-label': `Sign in to ${c.name}`, onclick: () => call('signIn', c.name).catch((err) => toast(err.message)) }, c.status === 'sign-in' ? 'Sign in' : 'Open again'),
+      c.status === 'failed' && h('button.btn', { k: `try-${c.name}`, 'aria-label': `Try ${c.name} again`, onclick: () => call('checkConnections', c.name).catch((err) => toast(err.message)) }, 'Try again'),
+      h('button.btn.danger', { k: `rm-${c.name}`, 'aria-label': `Remove ${c.name}`, onclick: () => {
+        if (item.nextElementSibling?.matches('.confirm')) return;
+        const bar = confirmBar(`Remove ${c.name}${c.keys.length ? ' and its keys' : ''}?`, 'Remove', () => apply('removeConnection', c.name), () => bar.remove());
+        item.after(bar);
+      } }, 'Remove'),
+      h('input.switch', { type: 'checkbox', id, k: id, checked: c.on, role: 'switch', 'aria-label': `Use ${c.name}`, onchange: (e) => apply('connection', c.name, e.target.checked) }));
+    return item;
+  }));
+}
+
+function addConnection() {
+  const text = h('textarea.big.code', { id: 'cn-text', dir: 'ltr', rows: 4, spellcheck: false, placeholder: 'https://mcp.example.com/mcp\nor  npx -y some-mcp-server\nor  { "mcpServers": { … } }' });
+  const keys = h('textarea.big.code.secret', { id: 'cn-keys', dir: 'ltr', rows: 2, spellcheck: false, autocomplete: 'off', placeholder: 'API_KEY=…' });
+  const name = h('input', { type: 'text', id: 'cn-name', maxLength: 40, placeholder: 'Leave empty to use the server’s own', autocomplete: 'off', spellcheck: false });
+  const message = h('p.msg-line.bad', { role: 'status' });
+  const submit = async (e) => {
+    e.preventDefault();
+    try {
+      await call('addConnection', { text: text.value, keys: keys.value, name: name.value });
+      render();
+      toast('Added');
+    } catch (err) {
+      message.textContent = err.message;
+    }
+  };
+  return h('form.detail', { onsubmit: submit },
+    labelled('The server’s address, command or JSON, copied from its page', text),
+    labelled('Its keys, if it needs any. One per line, as NAME=value; for a web address, the key alone is enough', keys),
+    labelled('Name, in English letters (optional)', name), message,
+    h('div.line', {}, h('button.btn.main', { type: 'submit' }, 'Add connection')),
+    h('p.help', {}, 'If a service needs you to sign in, a button for that appears after you add it. A command starts a program on this PC with your permissions, so add only servers you trust. Keys stay on this PC.'));
+}
+
+// Only the list: something may be half written in the form under it.
+api.onConnections((connections) => {
+  if (!S) return;
+  S.connections = connections;
+  const box = section === 'connections' && $('connections');
+  if (!box || box.querySelector('.confirm')) return;
+  const focus = box.contains(document.activeElement) && document.activeElement.dataset.k;
+  box.replaceChildren(connectionList());
+  if (focus) box.querySelector(`[data-k="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
+});
+
+// ---------- Skills ----------
+
+function skillFields(s) {
+  const limit = S.skillLimits;
+  return {
+    name: h('input', { type: 'text', id: 's-name', dir: 'auto', maxLength: limit.name, value: s?.name || '' }),
+    description: h('textarea.big', { id: 's-about', dir: 'auto', rows: 3, maxLength: limit.description, value: s?.description || '',
+      placeholder: 'What does it do, and when should it be used? For example: How I write invoices. Use it whenever I ask for an invoice or a quote.' }),
+    body: h('textarea.big', { id: 's-body', dir: 'auto', rows: 12, maxLength: limit.body, placeholder: 'Write in Hebrew or English how this task should be done, step by step.' }),
+  };
+}
+
+function newSkill() {
+  const link = h('input', { type: 'text', id: 's-link', dir: 'ltr', placeholder: 'https://github.com/anthropics/skills', autocomplete: 'off', spellcheck: false });
+  const say = h('p.msg-line', { role: 'status' });
+  const show = (r) => {
+    if (r.choose) offered = r.choose;
+    else if (r.added.length) [skillId] = r.added;
+    else return;
+    fromTop();
+    if (r.added) toast('Skill added');
+  };
+  const add = async (op, arg, busy) => {
+    say.textContent = busy;
+    say.classList.remove('bad');
+    buttons.forEach((b) => { b.disabled = true; });
+    try {
+      show(await call(op, arg));
+      say.textContent = '';
+    } catch (err) {
+      say.textContent = err.message;
+      say.classList.add('bad');
+    }
+    buttons.forEach((b) => { b.disabled = false; });
+  };
+  const buttons = [
+    h('button.btn', { type: 'submit' }, 'Get it'),
+    h('button.btn', { type: 'button', onclick: () => add('addSkillFile', false, '') }, 'Choose a file…'),
+    h('button.btn', { type: 'button', onclick: () => add('addSkillFile', true, '') }, 'Choose a folder…'),
+  ];
+  const f = skillFields();
+  const message = h('p.msg-line.bad', { role: 'status' });
+  const create = async (e) => {
+    e.preventDefault();
+    try {
+      skillId = await call('createSkill', { name: f.name.value, description: f.description.value, body: f.body.value });
+      fromTop();
+      toast('Skill created');
+    } catch (err) {
+      message.textContent = err.message;
+    }
+  };
+  return h('div', {},
+    h('form.detail', { onsubmit: (e) => { e.preventDefault(); add('addSkillLink', link.value, 'Getting it from GitHub…'); } },
+      h('div.title', {}, 'Get a ready-made skill'),
+      labelled('A link to a skill or a collection of skills on GitHub', link), say,
+      h('div.line', {}, buttons),
+      h('p.help', {}, 'A file can be a .zip, .skill or SKILL.md. Skills can include programs, so add only skills you trust.')),
+    h('form.detail.next', { onsubmit: create },
+      h('div.title', {}, 'Write your own'),
+      labelled('Name', f.name), labelled('Description', f.description), labelled('Instructions', f.body), message,
+      h('div.line', {}, h('button.btn.main', { type: 'submit' }, 'Create skill'))));
+}
+
+function pickSkills() {
+  const message = h('p.msg-line.bad', { role: 'status' });
+  const boxes = offered.map((s, i) => h('input.check', { type: 'checkbox', id: `pick-${i}` }));
+  const submit = async (e) => {
+    e.preventDefault();
+    try {
+      const { added } = await call('pickSkills', offered.filter((_, i) => boxes[i].checked).map((s) => s.at));
+      offered = null;
+      [skillId] = added;
+      fromTop();
+      toast(added.length === 1 ? 'Skill added' : `${added.length} skills added`);
+    } catch (err) {
+      message.textContent = err.message;
+    }
+  };
+  return h('form.detail', { onsubmit: submit },
+    h('div.title', {}, `Which of these ${offered.length} skills do you want?`),
+    h('div.list', {}, offered.map((s, i) => h('div.item', {}, boxes[i],
+      h('label.text', { htmlFor: boxes[i].id }, h('div.name', { dir: 'auto' }, s.name), h('div.note.clamp', { dir: 'auto' }, s.description))))),
+    message,
+    h('div.line', {}, h('button.btn.main', { type: 'submit' }, 'Add the checked ones'),
+      h('button.btn', { type: 'button', onclick: () => { offered = null; render(); } }, 'Cancel')));
+}
+
+function skillDetail(s) {
+  const f = skillFields(s);
+  for (const [key, el] of Object.entries(f)) autosave(el, (v) => call('updateSkill', s.id, { [key]: v }));
+  f.body.disabled = true;
+  const files = h('p.help');
+  call('readSkill', s.id).then((d) => {
+    f.body.value = d.body;
+    f.body.disabled = false;
+    if (d.files.length) files.textContent = `It also comes with ${d.files.length === 1 ? 'a file' : `${d.files.length} files`}: ${d.files.slice(0, 8).join(', ')}${d.files.length > 8 ? ' and more' : ''}.`;
+  }, (err) => toast(err.message));
+  const askDelete = (e) => {
+    const button = e.target;
+    button.disabled = true;
+    const remove = () => { unsaved.clear(); skillId = null; return apply('removeSkill', s.id); };
+    const bar = confirmBar(`Move the skill “${s.name}” to the Recycle Bin?`, 'Move to Recycle Bin', remove, () => { bar.remove(); button.disabled = false; });
+    box.append(bar);
+    bar.scrollIntoView({ block: 'nearest' });
+  };
+  const box = h('div.detail', {},
+    h('div.list', {}, toggle('s-on', 'Use this skill', '', s.on, async (on) => { await flush(); apply('skill', s.id, on); })),
+    labelled('Name', f.name), labelled('Description. Cortex decides by this when to use the skill.', f.description), labelled('Instructions', f.body), files,
+    h('div.line', {}, h('span.spacer'), h('button.btn.danger', { onclick: askDelete }, 'Delete')));
+  return box;
+}
+
 function newProject() {
   const name = h('input', { type: 'text', id: 'np-name', dir: 'auto', maxLength: 80, required: true });
   const about = h('textarea.big', { id: 'np-about', dir: 'auto', rows: 4, placeholder: 'What is it about, and what is the goal?' });
@@ -624,12 +837,16 @@ function render() {
   if (focus) document.querySelector(`[data-k="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
 }
 
+function fromTop() {
+  render();
+  $('page').scrollTop = 0;
+}
+
 async function show(id) {
   if (!Object.hasOwn(PAGES, id)) return;
   await flush();
   section = id;
-  render();
-  $('page').scrollTop = 0;
+  fromTop();
 }
 
 async function close() {

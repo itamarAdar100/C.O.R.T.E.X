@@ -15,6 +15,8 @@ import { WinInput } from './winInput.js';
 import { MemoryStore, memoryTools } from './memory.js';
 import { ChatStore } from './chats.js';
 import { AgentTeam } from './agents.js';
+import { Connections } from './connections.js';
+import { Skills } from './skills.js';
 import { ModelBridge } from './modelBridge.js';
 import { MemoryKeeper } from './memoryKeeper.js';
 import { ProjectManager, projectTools, parseProjectCommand, parseRemember, splitEverywhere } from './projects.js';
@@ -41,6 +43,8 @@ let keeper;
 let chats;
 let team; // the agents Cortex manages
 let settings;
+let connections; // the MCP servers you added
+let skills;
 let panelOpen = false;
 let panelBelow = false; // the orb is in the top half of the screen, so the panel hangs under it
 let orbHome = null; // where the orb was before the panel opened
@@ -258,6 +262,7 @@ function summarizeInput(toolName, input) {
   if (!input) return '';
   if (toolName === 'Bash') return String(input.command || '');
   if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(toolName)) return String(input.file_path || input.notebook_path || '');
+  if (toolName === 'Skill') return String(input.skill || '').replace(/^cortex:/, '');
   if (toolName === 'mcp__cortex__act') return input.confirm || describeSteps(input.steps || []);
   if (toolName === 'mcp__cortex__control_computer') return String(input.task || '');
   if (toolName === 'mcp__cortex__use_agent') return `${input.agent}: ${input.task}`;
@@ -628,10 +633,12 @@ app.whenReady().then(() => {
     project: projects.active?.id || '',
     chat: modelId ? chats.current() : null, // agents have their own
     prompt: memory.promptBlock() + projects.promptBlock({ readsFolder: !modelId || brains.handsOn })
-      + (modelId ? team.promptBlock({ handsOn: brains.handsOn }) : '')
+      + (modelId ? team.promptBlock({ handsOn: brains.handsOn, skills: skills.list().filter((s) => s.on), connections: connections.names }) : '')
       + instructionsBlock(cfg.instructions, modelId),
   });
   const bridge = new ModelBridge(cfg);
+  connections = new Connections(cfg, { openExternal: (url) => shell.openExternal(url), onChange: () => settings?.connectionsChanged() });
+  skills = new Skills(cfg);
   team = new AgentTeam(cfg, {
     bridge,
     models: () => brains.forAgents,
@@ -664,7 +671,7 @@ app.whenReady().then(() => {
     electron: { BrowserWindow, dialog, ipcMain, shell },
     dataDir: app.getPath('userData'),
     bounds: () => screen.getDisplayMatching(win.getBounds()).bounds,
-    cfg, appDir: APP_DIR, brains, projects, chats, showChat, memory, pilot, team, bridge, openProject, interrupt, startsWithWindows,
+    cfg, appDir: APP_DIR, brains, projects, chats, showChat, memory, pilot, team, bridge, connections, skills, openProject, interrupt, startsWithWindows,
     setBrain,
     onOpen: () => setPanel(false),
     onChange: () => { send('config:changed'); send('brain:changed', brains.info()); },
