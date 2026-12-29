@@ -44,6 +44,13 @@ function setState(s) {
   else untuck();
 }
 
+// The window is much taller with the panel open. Follows the window's real size, not the
+// message about it, so the orb is never drawn in the wrong place in between.
+function placeOrb() {
+  document.body.classList.toggle('open', window.innerHeight > $('orb-wrap').offsetHeight * 1.5);
+}
+window.addEventListener('resize', placeOrb);
+
 // ---------- Hiding at the top of the screen while idle ----------
 
 let tucked = false;
@@ -67,7 +74,6 @@ function untuck() {
   pour.arrive().then((done) => {
     if (done && !tucked && !leaving) {
       api.pourMode(false);
-      document.body.classList.remove('pour');
     }
   });
 }
@@ -85,7 +91,6 @@ async function tuck() {
   // Falls into the top edge and flows out along it.
   leaving = true;
   await api.pourMode(true);
-  document.body.classList.add('pour');
   if (!leaving || !(await pour.leave()) || !leaving) return; // called back meanwhile
   leaving = false;
   tucked = true;
@@ -717,6 +722,7 @@ api.onConfigChanged(async () => {
 (async () => {
   cfg = await api.getConfig();
   document.documentElement.style.setProperty('--orb-box', `${cfg.ui.orbSize + 28}px`);
+  placeOrb();
   speak = cfg.ui.speakReplies;
   ui.speakBtn.classList.toggle('off', !speak);
   showBrains(await api.listBrains());
