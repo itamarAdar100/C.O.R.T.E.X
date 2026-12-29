@@ -1,8 +1,8 @@
 // Level 4 of self-improvement: one small change to Cortex's own program, for a correction that no rule or skill could fix.
 //
-// It is written and tested in a copy, and installed only after your OK (improve.js). The model that writes it can only
+// It is written and tested in a copy, and installed only if it passes (improve.js). The model that writes it can only
 // read, and only the copy. The tests run in a closed-off Node: it can read the copy, write to one temporary folder, and
-// start nothing. So new code can't touch your files, or read your keys, before you have seen it.
+// start nothing. So new code can't touch your files, or read your keys, before it has passed.
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

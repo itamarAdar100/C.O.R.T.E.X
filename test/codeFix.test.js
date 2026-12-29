@@ -80,7 +80,7 @@ test('files with Windows line ends can be changed over several lines, and back',
   assert.equal(t.read(), crlf);
 });
 
-test('the loop: only level 4, always waits, installs after the OK, rolls back', async () => {
+test('the loop: only level 4, installs by itself, rolls back', async () => {
   const t = setup(good);
   t.fixer.make = async () => ({ edits: [{ file: 'src/hello.js', from: EDIT.find, to: EDIT.text }], check: CHECK, why: 'x', result: { passed: 1, unable: 0 } });
   const cfg = loadConfig({ userDataDir: path.join(t.root, 'data'), appDir: t.appDir, documentsDir: t.root });
@@ -96,25 +96,31 @@ test('the loop: only level 4, always waits, installs after the OK, rolls back', 
   it.setLevel(4);
   assert.match(await it.run(local.id), /local model/);
   await it.run(c.id);
-  assert.equal(it.data.pending.kind, 'code');
-  assert.equal(t.read(), CODE);
-  const fixId = it.data.pending.id;
-  it.setLevel(3);
-  assert.throws(() => it.decide(fixId, true), /level 4/);
-  assert.equal(t.read(), CODE);
-  it.setLevel(4);
-  it.decide(fixId, true);
+  assert.equal(it.data.pending, null);
+  assert.equal(it.data.history.at(-1).by, 'cortex');
   assert.match(t.read(), /Hello/);
   assert.equal(it.state().restart, true);
   it.rollback(it.data.history.at(-1).id);
   assert.equal(t.read(), CODE);
 
-  // By itself: only after rules and skills failed, and not again after a no.
+  // By itself: only after rules and skills failed, and not again after you rolled it back.
   local.status = 'fixed';
   assert.match(await it.run(), /no corrections/);
   it.retry(c.id);
   Object.assign(c, { status: 'gaveup', tries: 2 });
   await it.run();
-  it.decide(it.data.pending.id, false);
+  assert.match(t.read(), /Hello/);
+  it.rollback(it.data.history.at(-1).id);
   assert.match(await it.run(), /no corrections/);
+
+  // One that waits from before is not installed at a lower level, nor when the program changed meanwhile.
+  const waiting = { id: 'w', correctionId: c.id, kind: 'code', edits: [{ file: 'src/hello.js', from: EDIT.find, to: EDIT.text }], why: 'x', result: {} };
+  it.setLevel(3);
+  it.data.pending = waiting;
+  assert.throws(() => it.decide('w', true), /level 4/);
+  assert.equal(t.read(), CODE);
+  fs.writeFileSync(path.join(t.appDir, 'src/hello.js'), 'export const other = 1;\n');
+  it.setLevel(4);
+  assert.equal(it.data.pending, null);
+  assert.match(c.note, /different/);
 });

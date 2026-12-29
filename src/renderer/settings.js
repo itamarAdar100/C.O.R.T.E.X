@@ -380,8 +380,8 @@ const PAGES = {
         h('div.list', { role: 'radiogroup', 'aria-label': 'Self-improvement freedom' }, LEVELS.map(([level, name, note]) => h('div.item', {},
           h('input.radio', { type: 'radio', name: 'level', id: `lv-${level}`, k: `lv-${level}`, checked: m.level === level, onchange: () => apply('improveLevel', level) }),
           h('label.text', { htmlFor: `lv-${level}` }, h('div.name', {}, `${level}. ${name}`), h('div.note', {}, note))))),
-        m.level >= 3 && !m.ready && h('p.help.warn-text', {}, 'For now every fix waits for your OK, like level 2: approve the tests below first.'),
-        h('p.help', {}, 'At every level, Cortex can’t change the tests, its permissions, this setting or the approval step.'),
+        m.level === 4 && h('p.help.warn-text', {}, 'Cortex changes its own program without asking you. The tests show that a change works, not that it is harmless. You can roll back each change below.'),
+        h('p.help', {}, 'At every level, Cortex can’t change the tests, its permissions, this setting or how it asks before other actions.'),
         m.level > 1 && [h('h2', {}, 'Now'), h('div', { id: 'im-now' }, improveNow(m))],
         h('h2', {}, 'Your corrections'),
         h('div.list', {}, m.corrections.length ? m.corrections.map((c) => correctionRow(c, m)) : h('div.empty', {}, S.values['memory.auto']
@@ -496,8 +496,8 @@ const PAGES = {
 const LEVELS = [
   [1, 'Memory only', 'It writes your corrections down, but changes nothing except its memory.'],
   [2, 'Skills and prompts, with my approval', 'Fixes that pass the tests wait for your OK.'],
-  [3, 'Skills and prompts, automatic if tests pass', 'Fixes are used right away if you approved the test for that correction. Others wait for your OK.'],
-  [4, 'Code too, always with my approval', 'Like level 3. If a rule or skill can’t fix something, it may suggest a change to its own program.'],
+  [3, 'Skills and prompts, automatic if tests pass', 'Fixes that pass the tests are used right away, without asking you.'],
+  [4, 'Code too, automatic if tests pass', 'Like level 3. If a rule or skill can’t fix something, it may also change its own program. That counts after a restart.'],
 ];
 const PERMISSION_NAMES = {
   'improve.level': 'Self-improvement freedom', 'claude.approvalMode': 'Before changing files or running commands',
@@ -576,14 +576,14 @@ function correctionRow(c, m) {
 }
 
 function improveTests(m) {
-  const suggested = m.tests.some((t) => !t.approved);
+  const suggested = m.level < 3 && m.tests.some((t) => !t.approved); // from level 3 on they all count
   return [
-    h('p.help.first', {}, 'Before a fix is used, Cortex answers each of these with and without it. Only you can add or remove them. To add one, approve a correction above.'),
+    h('p.help.first', {}, `Before a fix is used, Cortex answers each of these with and without it. ${m.level >= 3 ? 'A correction that was fixed is added by itself.' : 'To add one, approve a correction above.'} Only you can remove them.`),
     h('div.list', {}, m.tests.length ? m.tests.map((t) => {
       const r = row(t.say, t.want, h('button.btn.danger', { k: `t-${t.id}`, 'aria-label': `Remove the test: ${t.say}`, onclick: () => apply('improveRemoveTest', t.id) }, 'Remove'));
-      if (!t.approved) r.lastChild.before(h('span.tag.warn', {}, 'Suggested'));
+      if (suggested && !t.approved) r.lastChild.before(h('span.tag.warn', {}, 'Suggested'));
       return r;
-    }) : h('div.empty', {}, 'No tests. Without tests, every fix waits for your OK.')),
+    }) : h('div.empty', {}, 'No tests. A fix is then checked only against its own correction.')),
     suggested && h('div.line.after', {}, h('button.btn.main', { k: 'im-starters', onclick: () => apply('improveStarters') }, 'Approve these tests'),
       h('span.help', {}, 'Remove the ones you don’t want first.')),
   ];

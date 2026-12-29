@@ -39,10 +39,10 @@ const BODY = 'Check the weather.\nWrite a long report.';
 const learned = (system) => system.includes(FIX.text);
 const helps = (say, system) => say !== WRONG.asked || learned(system);
 
-test('a fix that helps is tested, and waits until the tests are approved', async () => {
+test('level 2: a fix that helps is tested, and waits for you', async () => {
   const t = setup({ good: helps });
+  t.it.setLevel(2);
   t.it.addCorrections([WRONG]);
-  assert.equal(t.cfg.improve.level, 3);
   await t.it.run();
   assert.equal(t.it.data.pending.after, FIX.text);
   assert.deepEqual(t.it.data.pending.result, { before: 0, after: 3, runs: 3, others: 0 });
@@ -54,21 +54,27 @@ test('a fix that helps is tested, and waits until the tests are approved', async
   assert.equal(t.it.data.corrections[0].status, 'fixed');
 });
 
-test('level 3 keeps a fix by itself only when its own test is approved too', async () => {
+test('level 3 uses a fix that passes without asking, and checks all tests', async () => {
   const t = setup({ good: helps });
-  t.it.addCorrections([WRONG, { ...WRONG, asked: 'And tomorrow?' }]);
-  t.it.approveStarters();
-  t.it.data.corrections.pop();
-  await t.it.run();
-  assert.ok(t.it.data.pending, 'its own test was not approved');
-  t.it.decide(t.it.data.pending.id, false);
-  t.it.retry(t.it.data.corrections[0].id);
-  t.it.approveTest(t.it.data.corrections[0].id);
+  t.it.addCorrections([WRONG]);
+  assert.equal(t.cfg.improve.level, 3);
   await t.it.run();
   assert.equal(t.it.data.pending, null);
   assert.equal(t.it.data.rules[0].text, FIX.text);
   assert.equal(t.it.data.history.at(-1).by, 'cortex');
-  assert.equal(t.it.data.history.at(-1).result.others, 5);
+  assert.equal(t.it.data.history.at(-1).result.others, 5); // the suggested ones too
+  assert.equal(t.it.data.tests.at(-1).id, t.it.data.corrections[0].testId); // guards this fix from now on
+  assert.equal(t.notes[0].kind, 'kept');
+});
+
+test('a waiting fix is used when you choose a freer level', async () => {
+  const t = setup({ good: helps });
+  t.it.setLevel(2);
+  t.it.addCorrections([WRONG]);
+  await t.it.run();
+  t.it.setLevel(3);
+  assert.equal(t.it.data.pending, null);
+  assert.equal(t.it.data.corrections[0].status, 'fixed');
 });
 
 test('levels 1 and 2', async () => {
@@ -127,7 +133,7 @@ test('a test that is shaky without the change too is not blamed on the change', 
     t.it.addCorrections([WRONG]);
     t.it.approveStarters();
     await t.it.run();
-    assert.equal(!!t.it.data.pending, kept, t.it.last);
+    assert.equal(t.it.data.corrections[0].status === 'fixed', kept, t.it.last);
   }
 });
 
@@ -148,6 +154,7 @@ test('a talk with a local model is tested only with that model', async () => {
   const t = setup({ good: helps });
   t.it.addCorrections([WRONG], { local: 'qwen3:8b' });
   await t.it.run();
+  assert.equal(t.it.data.corrections[0].status, 'fixed');
   assert.ok(t.asks.length > 3 && t.asks.every((q) => q.local === 'qwen3:8b'));
 });
 
@@ -158,7 +165,6 @@ test('roll back: rules in order, skills, memory; forgetting is final', async () 
   });
   t.it.addCorrections([WRONG]);
   await t.it.run();
-  t.it.decide(t.it.data.pending.id, true);
   assert.match(t.skill(), /one sentence/);
   const entry = t.it.data.history.at(-1).id;
   const fixed = t.skill();
@@ -217,7 +223,6 @@ test('a changed test file is not used; while running it is put back', () => {
   fs.writeFileSync(t.file, forged); // while it is closed
   const again = setup({ good: helps, dir: t.dir });
   assert.equal(again.it.state().problems.data, true);
-  assert.equal(again.it.testsReady, false);
   again.it.resolveData(false);
   assert.ok(again.it.check());
   assert.equal(setup({ good: helps, dir: t.dir }).it.paused, false);

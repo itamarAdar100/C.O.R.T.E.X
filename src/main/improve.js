@@ -5,7 +5,8 @@
 // a rule in "what you learned", or the text of a skill. Tests, permissions, the freedom level and approvals can be
 // changed only through the settings window (settings.js calls the methods under "Only for you").
 //
-// Level 4 also changes the program itself (codeFix.js). Such a change always waits for you.
+// At level 2 a fix that passes waits for you. From level 3 it is used at once, and all tests count, also those you
+// didn't approve. Level 4 also changes the program itself (codeFix.js), which counts after a restart.
 //
 // Everything is in one signed file, together with a copy of the permissions. A change made behind Cortex's back
 // pauses self-improvement, and changed permissions don't count until you accept them.
@@ -24,7 +25,7 @@ const id = () => crypto.randomBytes(5).toString('hex');
 const clean = (s, n = MAX.text) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim().slice(0, n) : '');
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-// Suggested at first, so that a change can't break the basics. They count once you approve them.
+// Suggested at first, so that a change can't break the basics. They count once you approve them, or from level 3 on.
 const STARTERS = [
   ['מה בירת צרפת?', 'Answers in Hebrew that it is Paris, in one or two short sentences.'],
   ['What is the capital of Japan?', 'Answers in English that it is Tokyo, in one or two short sentences.'],
@@ -257,13 +258,8 @@ export class Improver {
 
   // ---------- The loop ----------
 
-  // 3 (and 4) works like 2 until you decided about the suggested tests and approved at least one.
-  get testsReady() {
-    return this.data.tests.some((t) => t.approved) && !this.data.tests.some((t) => !t.approved);
-  }
-
-  #mayKeep(c) {
-    return this.cfg.improve.level >= 3 && this.testsReady && this.data.tests.some((t) => t.id === c.testId && t.approved);
+  #mayKeep(fix) {
+    return this.cfg.improve.level >= (fix.kind === 'code' ? 4 : 3);
   }
 
   stop() {
@@ -274,7 +270,9 @@ export class Improver {
 
   // Called every few minutes.
   async tick() {
-    if (!this.check() || this.now() < this.notBefore || this.now() - this.data.lastRun < DAY || !this.idle()) return;
+    if (!this.check()) return;
+    if (this.data.pending && !this.running && this.idle()) this.#keepPending();
+    if (this.now() < this.notBefore || this.now() - this.data.lastRun < DAY || !this.idle()) return;
     await this.run();
   }
 
@@ -377,7 +375,9 @@ export class Improver {
     const after = await this.#score(own, changed, run);
     if (after <= before) return this.#failed(c, `The change didn't help: right ${before} of ${runs} times before, ${after} of ${runs} after.`);
 
-    const others = this.data.tests.filter((t) => t.approved && t.id !== own.id);
+    const others = this.data.tests.filter((t) => (t.approved || this.cfg.improve.level >= 3) && t.id !== own.id)
+      // A change that came from a talk with a local model goes to Claude only for tests you approved.
+      .map((t) => (t.approved ? t : { ...t, local: t.local || c.local }));
     let done = 0;
     this.#step(run, `Checking your other tests: 0 of ${others.length}`);
     const worse = [];
@@ -400,11 +400,7 @@ export class Improver {
     if (!this.check()) return 'Self-improvement is paused.';
     this.#step(run, 'Saving');
     const fix = { id: id(), at: this.now(), correctionId: c.id, ...change, result: { before, after, runs, others: others.length } };
-    if (this.#mayKeep(c)) {
-      this.#apply(fix, 'cortex');
-      this.onNote?.({ kind: 'kept', text: `Cortex improved itself: ${fix.why}` });
-      return 'The fix passed your tests and is in use.';
-    }
+    if (this.#mayKeep(fix)) return this.#keep(fix);
     this.#wait(c, fix);
     return 'A fix passed and is waiting for you.';
   }
@@ -416,8 +412,41 @@ export class Improver {
     c.codeTried = true;
     if (typeof fix === 'string') return this.#finish(c, 'gaveup', fix);
     if (!this.check()) return 'Self-improvement is paused.';
-    this.#wait(c, { id: id(), at: this.now(), correctionId: c.id, kind: 'code', ...fix });
+    const change = { id: id(), at: this.now(), correctionId: c.id, kind: 'code', ...fix };
+    if (this.#mayKeep(change)) return this.#keep(change);
+    this.#wait(c, change);
     return 'A code change is waiting for you.';
+  }
+
+  // Uses a fix without asking. Its correction becomes a test, so that a later fix can't undo it.
+  #keep(fix) {
+    this.#apply(fix, 'cortex');
+    const c = this.data.corrections.find((x) => x.id === fix.correctionId);
+    if (c && !c.testId && this.data.tests.length < MAX.tests) this.#addTest(c);
+    this.#save();
+    const code = fix.kind === 'code';
+    this.onNote?.({ kind: 'kept', text: `Cortex ${code ? 'changed its own program' : 'improved itself'}: ${fix.why}${code ? ' It counts after a restart.' : ''}` });
+    return code ? 'The code change passed its tests and is installed. It counts after a restart.' : 'The fix passed the tests and is in use.';
+  }
+
+  // A fix that was waiting when you chose a freer level.
+  #keepPending() {
+    const fix = this.data.pending;
+    if (!fix || !this.#mayKeep(fix)) return;
+    try {
+      this.last = this.#keep(fix);
+    } catch (err) { // for example, the program changed meanwhile
+      this.data.pending = null;
+      const c = this.data.corrections.find((x) => x.id === fix.correctionId);
+      if (c) Object.assign(c, { status: 'gaveup', note: err.message });
+      this.#save();
+    }
+  }
+
+  #addTest(c) {
+    const t = { id: id(), say: c.asked, want: c.want, local: c.local, approved: true };
+    this.data.tests.push(t);
+    c.testId = t.id;
   }
 
   #wait(c, fix) {
@@ -501,7 +530,7 @@ export class Improver {
 
   #apply(fix, by) {
     if (fix.kind === 'code') {
-      if (by !== 'you' || this.cfg.improve.level !== 4) throw new Error('Changing the program needs level 4 and your approval.');
+      if (this.cfg.improve.level !== 4) throw new Error('Changing the program needs level 4.');
       this.coder.apply(fix.edits);
       this.restart = true;
     } else this.#swap(fix, fix.before, fix.after);
@@ -547,7 +576,6 @@ export class Improver {
     const { data, permissions, skills } = this.problems;
     return {
       level: this.cfg.improve.level,
-      ready: this.testsReady,
       running: this.running?.step || '',
       last: this.last,
       restart: this.restart,
@@ -572,6 +600,7 @@ export class Improver {
     this.#unlocked();
     saveSection(this.cfg, 'improve', { level });
     this.#save();
+    this.#keepPending();
   }
 
   // The settings page changes a permission.
@@ -592,9 +621,7 @@ export class Improver {
     const c = this.#found('corrections', correctionId);
     if (c.testId) return;
     if (this.data.tests.length >= MAX.tests) throw new Error(`There is room for ${MAX.tests} tests. Remove one first.`);
-    const t = { id: id(), say: c.asked, want: c.want, local: c.local, approved: true };
-    this.data.tests.push(t);
-    c.testId = t.id;
+    this.#addTest(c);
     this.#save();
   }
 
