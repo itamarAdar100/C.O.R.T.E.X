@@ -69,6 +69,17 @@ test('locked files, tests and everything outside src', () => {
   assert.equal(t.read(), CODE);
 });
 
+test('files with Windows line ends can be changed over several lines, and back', () => {
+  const t = setup(good);
+  const crlf = CODE.replaceAll('\n', '\r\n');
+  fs.writeFileSync(path.join(t.appDir, 'src/hello.js'), crlf);
+  const [from, to] = [CODE.trimEnd(), `// new\n${CODE.trimEnd()}`];
+  t.fixer.apply([{ file: 'src/hello.js', from, to }]);
+  assert.equal(t.read(), `// new\r\n${crlf}`);
+  t.fixer.apply([{ file: 'src/hello.js', from: to, to: from }]);
+  assert.equal(t.read(), crlf);
+});
+
 test('the loop: only level 4, always waits, installs after the OK, rolls back', async () => {
   const t = setup(good);
   t.fixer.make = async () => ({ edits: [{ file: 'src/hello.js', from: EDIT.find, to: EDIT.text }], check: CHECK, why: 'x', result: { passed: 1, unable: 0 } });

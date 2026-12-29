@@ -84,8 +84,10 @@ export class CodeFixer {
       if (!/^src\/[\w./-]+$/.test(file) || !inside(path.join(dir, 'src'), full) || !fs.existsSync(full)) throw new Error(`The change is outside of the program’s files: ${file}`);
       const text = files.get(full) ?? fs.readFileSync(full, 'utf8');
       if (this.#locked(path.posix.normalize(file), text) || SENSITIVE.test(to)) throw new Error(`Cortex may not change ${file}.`);
-      if (!from || text.split(from).length !== 2) throw new Error(`${file} is different from when the change was made.`);
-      files.set(full, text.replace(from, () => to));
+      // Git may have given the files Windows line ends, which the model doesn't write.
+      const [old, now] = [from, to].map((s) => s.replace(/\r?\n/g, text.includes('\r\n') ? '\r\n' : '\n'));
+      if (!old || text.split(old).length !== 2) throw new Error(`${file} is different from when the change was made.`);
+      files.set(full, text.replace(old, () => now));
     }
     const old = new Map([...files.keys()].map((f) => [f, fs.readFileSync(f)]));
     try {
