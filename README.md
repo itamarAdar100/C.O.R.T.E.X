@@ -24,6 +24,7 @@
 - **Settings on a full screen.** Pick which models you can switch to, write instructions for all of them or for one, manage agents, connections (MCP servers), skills, projects and memory, and set the voice, computer control and keys. Open it with the sliders button in the panel, the tray menu, `/settings`, or *"open Cortex settings"* / *"תפתח את ההגדרות של קורטקס"*.
 - **Claude Code inside.** It runs on the Claude Agent SDK, so it gets the same tools as Claude Code: files, terminal, web search and fetch, MCP servers and sub-agents.
 - **Controls the computer, fast.** Ask for anything on the screen. The orb turns orange, and an orange cursor of its own clicks, types (Hebrew too), scrolls, drags and opens apps, while your mouse stays where you left it. A separate quick Claude session (Sonnet 5.6) does it, whichever model you talk to. Plain commands such as *"click Save"* / *"תגלול למטה"* start right away.
+- **Knows the real buttons and fields.** In apps that offer it, Cortex reads the buttons, fields and checkboxes from Windows itself instead of guessing from the picture. It hits them exactly, fills fields and checks that the text got there, and never reads passwords. Other apps work from the picture, as before. If a window pops up or moves before a click, Cortex looks again first.
 - **Press Esc twice to stop it.** If you click something yourself meanwhile, it looks at the screen again before going on.
 - **Asks before risky steps.** Commands that change things, file edits and jobs on the screen show an Allow / Always / Deny card. During a job on the screen it asks again before sending, buying or deleting something. Read-only actions run straight away.
 
@@ -105,7 +106,7 @@ The settings screen covers what most people change, and its changes take effect 
 - **Self-improvement:** `improve.level` is `1` (memory only), `2` (fixes wait for your OK) `3` (default: a fix is used by itself if you approved the tests, and the test for that correction) or `4` (like 3, and Cortex may suggest a change to its own program). `improve.runs` is how many answers each test gets before and after, `improve.idleMs` how much quiet it waits for. At most one fix a day is tried by itself. Fixes and tests use your Claude subscription; corrections from a talk with a local model are handled only by that model.
 - **Code changes (level 4):** when a rule or skill can't fix a correction, or when you choose **Look for a code fix**, Claude reads a copy of the program and suggests a small change. Cortex tests it in a closed-off copy that can't write to your files, start programs or read your keys. Nothing is installed before you approve it, and it counts after a restart. Files with the approval step, permissions, settings, tests or this loop are locked even then. An installed change is an uncommitted edit in Cortex's folder: if Cortex doesn't start afterwards, `git diff` there shows it and `git restore <file>` undoes it.
 - **What Cortex can't change:** its own program and tests, its settings, the self-improvement data, and Claude Code's permission files (`.claude/settings*.json`, and the skills, agents, commands and hooks in any `.claude` folder). This holds for every model and agent, even with approvals turned off. So work on Cortex's own code from Claude Code itself, not through Cortex. Cortex runs under your Windows account, so a disguised command could still get past this. If permissions, tests or skills change that way, or when you edit those by hand, self-improvement pauses and asks you in Settings; changed permissions don't count until you accept them.
-- **Controlling the computer** (`control`): `model` (`claude-sonnet-5-6`; `claude-opus-5-6` for hard jobs), `effort`, `cursorSpeed` (`fast` / `balanced` / `calm`), `shotWidth`, and `approval`: `"task"` asks before each job, `"risky"` starts at once and asks only before sending, buying or deleting.
+- **Controlling the computer** (`control`): `model` (`claude-sonnet-5-6`; `claude-opus-5-6` for hard jobs), `effort`, `cursorSpeed` (`fast` / `balanced` / `calm`), `shotWidth`, and `approval`: `"task"` asks before each job, `"risky"` starts at once and asks only before sending, buying or deleting. `elements: false` makes it work from pictures only.
 - **Approvals:** `claude.approvalMode: "auto"` turns off the prompts. Only do that if you fully trust what you ask it to do.
 - **Voices:** `tts.edgeVoiceHebrew` (`he-IL-AvriNeural` or `he-IL-HilaNeural`) and `tts.edgeVoiceEnglish`.
 - **Local speech models:** `stt.localModel` works out whether you spoke Hebrew or English and transcribes English; `stt.localModelHebrew` ([ivrit.ai](https://huggingface.co/ivrit-ai)) transcribes Hebrew. On weak PCs, set `localModel` to `"onnx-community/whisper-small"`, and `localModelHebrew` to `""` to use one model for both (less accurate). `stt.languages` lists the languages you speak.
@@ -146,6 +147,7 @@ I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech
 | `src/main/control.js` | Runs the steps, moves the orange cursor, waits for the screen to settle, Esc twice to stop |
 | `src/main/cursorWindow.js`, `src/renderer/cursor.*` | The orange cursor, in a see-through window that screenshots leave out |
 | `src/main/winInput.js` | Mouse, keyboard and screen pixels through Windows itself (`koffi`, prebuilt, nothing to compile) |
+| `src/main/uia.js`, `src/main/uiElements.js` | The real buttons and fields, read from Windows (UI Automation) in a helper process that a hung app can't freeze |
 | `src/renderer/control-tint.js` | Turns the orb orange while Cortex is in control |
 | `src/main/voice.js` | Speech-to-text (Groq / OpenAI / ElevenLabs) and text-to-speech (Edge / Windows / OpenAI / ElevenLabs) |
 | `src/main/speechText.js` | Splits Claude's streamed text into speakable sentences and skips code |
@@ -161,7 +163,10 @@ I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech
 npm run dev     # opens DevTools for the orb window
 npm test        # unit tests
 npm run check   # syntax check of the main process
+node test/uia.windows.js   # Windows only: opens test windows and controls them, so leave the mouse alone
 ```
+
+Parts of the computer control come from NVIDIA's NOCA (Apache-2.0); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Known limits (prototype)
 

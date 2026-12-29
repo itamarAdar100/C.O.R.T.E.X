@@ -1,6 +1,11 @@
 // Mouse, keyboard and screen pixels on Windows, by calling user32/gdi32 directly
 // from Node (koffi, prebuilt). No helper process, so every call takes well under
 // a millisecond. Coordinates are physical pixels on the primary display.
+//
+// Ported from NOCA (https://github.com/NVIDIA/NOCA), controllers/computer_controller, and changed for
+// Cortex: windows(), windowAt(), desktopReady(), sideways scrolling, held keys, and letting go of keys after a failure.
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 (those parts)
 import koffi from 'koffi';
 
 // Virtual-key codes for key names Claude is likely to use.
@@ -34,7 +39,10 @@ const KEYUP = 0x0002;
 const UNICODE = 0x0004;
 const BUTTONS = { left: [0x0002, 0x0004], right: [0x0008, 0x0010], middle: [0x0020, 0x0040] };
 const WHEEL = 0x0800;
+const HWHEEL = 0x1000;
 const SRCCOPY = 0x00cc0020;
+
+const SECURE = 'Windows is showing a permission prompt or the lock screen. No program can control that: the user has to answer it.';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -60,6 +68,22 @@ function win32() {
     GetCursorPos: user32.func('__stdcall', 'GetCursorPos', 'bool', [koffi.out(koffi.pointer(POINT))]),
     GetAsyncKeyState: user32.func('__stdcall', 'GetAsyncKeyState', 'int16', ['int']),
     GetSystemMetrics: user32.func('__stdcall', 'GetSystemMetrics', 'int', ['int']),
+    GetTopWindow: user32.func('__stdcall', 'GetTopWindow', 'intptr_t', ['intptr_t']),
+    GetWindow: user32.func('__stdcall', 'GetWindow', 'intptr_t', ['intptr_t', 'uint32']),
+    GetForegroundWindow: user32.func('__stdcall', 'GetForegroundWindow', 'intptr_t', []),
+    IsWindowVisible: user32.func('__stdcall', 'IsWindowVisible', 'bool', ['intptr_t']),
+    IsIconic: user32.func('__stdcall', 'IsIconic', 'bool', ['intptr_t']),
+    GetWindowLongW: user32.func('__stdcall', 'GetWindowLongW', 'int32', ['intptr_t', 'int']),
+    GetWindowThreadProcessId: user32.func('__stdcall', 'GetWindowThreadProcessId', 'uint32', ['intptr_t', koffi.out(koffi.pointer('uint32'))]),
+    GetWindowRect: user32.func('__stdcall', 'GetWindowRect', 'bool', ['intptr_t', 'void *']),
+    GetClassNameW: user32.func('__stdcall', 'GetClassNameW', 'int', ['intptr_t', 'void *', 'int']),
+    GetWindowTextW: user32.func('__stdcall', 'GetWindowTextW', 'int', ['intptr_t', 'void *', 'int']),
+    DwmGetWindowAttribute: koffi.load('dwmapi.dll').func('__stdcall', 'DwmGetWindowAttribute', 'int32', ['intptr_t', 'uint32', 'void *', 'uint32']),
+    WindowFromPoint: user32.func('__stdcall', 'WindowFromPoint', 'intptr_t', [POINT]),
+    GetAncestor: user32.func('__stdcall', 'GetAncestor', 'intptr_t', ['intptr_t', 'uint32']),
+    OpenInputDesktop: user32.func('__stdcall', 'OpenInputDesktop', 'void *', ['uint32', 'bool', 'uint32']),
+    CloseDesktop: user32.func('__stdcall', 'CloseDesktop', 'bool', ['void *']),
+    GetUserObjectInformationW: user32.func('__stdcall', 'GetUserObjectInformationW', 'bool', ['void *', 'int', 'void *', 'uint32', 'void *']),
     GetDC: user32.func('__stdcall', 'GetDC', 'void *', ['void *']),
     ReleaseDC: user32.func('__stdcall', 'ReleaseDC', 'int', ['void *', 'void *']),
     CreateCompatibleDC: gdi32.func('__stdcall', 'CreateCompatibleDC', 'void *', ['void *']),
@@ -90,7 +114,10 @@ export class WinInput {
     const w = win32();
     this.quietUntil = Date.now() + 120;
     const sent = w.SendInput(inputs.length, inputs, w.inputSize);
-    if (sent !== inputs.length) throw new Error('Windows blocked the input. The app in front may be running as administrator.');
+    if (sent !== inputs.length) {
+      const message = this.desktopReady() ? 'Windows blocked the input. The app in front may be running as administrator.' : SECURE;
+      throw Object.assign(new Error(message), { sent });
+    }
   }
 
   #mouse(dwFlags, mouseData = 0) {
@@ -105,6 +132,10 @@ export class WinInput {
     const p = {};
     win32().GetCursorPos(p);
     return p;
+  }
+
+  isDown(vk) {
+    return (win32().GetAsyncKeyState(vk) & 0x8000) !== 0;
   }
 
   move(x, y) {
@@ -144,13 +175,13 @@ export class WinInput {
     }
   }
 
-  // Positive scrolls up.
-  async scroll(x, y, clicks) {
+  // Positive scrolls up, or right when sideways.
+  async scroll(x, y, clicks, sideways = false) {
     this.move(x, y);
     await sleep(12);
     const dir = Math.sign(clicks);
     for (let i = 0; i < Math.min(50, Math.abs(clicks)); i++) {
-      this.#mouse(WHEEL, dir * 120);
+      this.#mouse(sideways ? HWHEEL : WHEEL, dir * 120);
       await sleep(8);
     }
   }
@@ -161,14 +192,41 @@ export class WinInput {
     for (let i = 0; i < 60 && MODIFIERS.some((vk) => w.GetAsyncKeyState(vk) & 0x8000); i++) await sleep(25);
   }
 
-  async keys(combo) {
+  // holdMs keeps the keys down that long; check() may throw to let go early.
+  async keys(combo, { holdMs = 15, check } = {}) {
     const vks = keysToVk(combo);
     await this.#modifiersReleased();
     if (vks.includes(0x1b)) this.ownEscUntil = Date.now() + 250; // Cortex's own Esc is not yours
     const ext = (vk) => (EXTENDED.has(vk) ? 1 : 0);
-    this.#send(vks.map((vk) => this.#key(vk, 0, ext(vk))));
-    await sleep(15);
-    this.#send(vks.reverse().map((vk) => this.#key(vk, 0, ext(vk) | KEYUP)));
+    let down = vks;
+    try {
+      try {
+        this.#send(vks.map((vk) => this.#key(vk, 0, ext(vk))));
+      } catch (err) {
+        down = vks.slice(0, err.sent ?? vks.length); // only some went down: let go of exactly those
+        throw err;
+      }
+      for (const end = Date.now() + holdMs; Date.now() < end;) {
+        await sleep(Math.min(30, end - Date.now()));
+        check?.();
+      }
+    } finally {
+      await this.#letGo([...down].reverse(), ext);
+    }
+  }
+
+  // A key left down (Ctrl, say) would spoil everything typed after it, by you too.
+  async #letGo(vks, ext) {
+    for (let tries = 0; vks.length; tries++) {
+      try {
+        this.#send(vks.map((vk) => this.#key(vk, 0, ext(vk) | KEYUP)));
+        return;
+      } catch (err) {
+        vks = vks.slice(err.sent ?? 0);
+        if (tries === 4) throw err;
+        await sleep(40);
+      }
+    }
   }
 
   // Types any language, whatever the keyboard layout is.
@@ -204,6 +262,55 @@ export class WinInput {
     }
   }
 
+  // False while a permission (UAC) prompt or the lock screen is up: they have a desktop of their own.
+  desktopReady() {
+    const w = win32();
+    const desktop = w.OpenInputDesktop(0, false, 0x0101);
+    if (!desktop) return false;
+    try {
+      const name = Buffer.alloc(512);
+      return w.GetUserObjectInformationW(desktop, 2, name, name.length, Buffer.alloc(4)) && /^default\0/i.test(name.toString('utf16le'));
+    } finally {
+      w.CloseDesktop(desktop);
+    }
+  }
+
+  checkDesktop() {
+    if (!this.desktopReady()) throw new Error(SECURE);
+  }
+
+  // The windows you can see, the top one first, without Cortex's own. Windows that let clicks through are left out.
+  windows() {
+    const w = win32();
+    const list = [];
+    const front = w.GetForegroundWindow();
+    for (let h = w.GetTopWindow(0), n = 0; h && n < 3000; h = w.GetWindow(h, 2), n++) {
+      if (!w.IsWindowVisible(h) || w.IsIconic(h) || w.GetWindowLongW(h, -20) & 0x20) continue;
+      const pid = [0];
+      w.GetWindowThreadProcessId(h, pid);
+      if (pid[0] === process.pid) continue;
+      const hidden = Buffer.alloc(4);
+      if (w.DwmGetWindowAttribute(h, 14, hidden, 4) === 0 && hidden.readUInt32LE()) continue;
+      const r = Buffer.alloc(16);
+      if (w.DwmGetWindowAttribute(h, 9, r, 16) !== 0 && !w.GetWindowRect(h, r)) continue; // 9: without the invisible border
+      const [x, y, right, bottom] = [0, 4, 8, 12].map((o) => r.readInt32LE(o));
+      if (right <= x || bottom <= y) continue;
+      const text = (fn, size) => {
+        const b = Buffer.alloc(size * 2);
+        return b.toString('utf16le', 0, Math.max(0, fn(h, b, size)) * 2);
+      };
+      list.push({ hwnd: h, pid: pid[0], x, y, w: right - x, h: bottom - y, front: h === front, cls: text(w.GetClassNameW, 128), title: text(w.GetWindowTextW, 160) });
+    }
+    return list;
+  }
+
+  // The window a click at this place would go to.
+  windowAt(x, y) {
+    const w = win32();
+    const h = w.WindowFromPoint({ x, y });
+    return h ? w.GetAncestor(h, 2) || h : 0;
+  }
+
   // Copies part of the screen, scaled to outW x outH. Returns BGRA pixels.
   capture({ x, y, w, h }, outW, outH, smooth = true) {
     const a = win32();
@@ -220,7 +327,7 @@ export class WinInput {
         biSize: 40, biWidth: outW, biHeight: -outH, biPlanes: 1, biBitCount: 32, biCompression: 0,
         biSizeImage: 0, biXPelsPerMeter: 0, biYPelsPerMeter: 0, biClrUsed: 0, biClrImportant: 0, colors: [0, 0, 0],
       };
-      if (!copied || !a.GetDIBits(dc, bmp, 0, outH, pixels, info, 0)) throw new Error('Could not read the screen.');
+      if (!copied || !a.GetDIBits(dc, bmp, 0, outH, pixels, info, 0)) throw new Error(this.desktopReady() ? 'Could not read the screen.' : SECURE);
       const px = new Uint32Array(pixels.buffer, pixels.byteOffset, outW * outH);
       for (let i = 0; i < px.length; i++) px[i] |= 0xff000000; // GDI leaves alpha empty
       return pixels;

@@ -4,6 +4,11 @@
 //
 // The real Windows pointer is borrowed only for the instant of a click and then put
 // back, so your mouse stays where you left it.
+//
+// The checks before a step (is the window still where it was in the picture, is the same app in front) and
+// reading a field back after filling it follow NOCA (https://github.com/NVIDIA/NOCA), Apache-2.0:
+// controllers/computer_controller, services/visual_preflight.py and platforms/windows/semantic.py.
+import { describe } from './uiElements.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SPEED = { fast: 0.5, balanced: 1, calm: 1.8 };
@@ -18,15 +23,23 @@ export class Stopped extends Error {
   }
 }
 
+const covers = (w, x, y) => x >= w.x && y >= w.y && x < w.x + w.w && y < w.y + w.h;
+const topAt = (windows, x, y) => windows.find((w) => covers(w, x, y));
+const MOVED_BY = 3; // pixels a window may be off and still count as not moved
+const nameOf = (w) => (w?.title ? `"${w.title.replace(/\s+/g, ' ').slice(0, 80)}"` : 'another window');
+const plain = (t) => t.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trimEnd();
+
 export class ScreenControl {
-  // input: WinInput. cursor: CursorWindow. ownWindow(): the orb's window. open(target): launches something.
+  // input: WinInput. ui: UiElements, the real buttons and fields. cursor: CursorWindow. ownWindow(): the orb's window. open(target): launches something.
   // electron: its { screen, clipboard, nativeImage }.
   // onChange({active}): control started or ended. onUserStop(): Esc was pressed twice.
-  constructor(cfg, { electron, input, cursor, ownWindow, open, onChange, onUserStop }) {
+  constructor(cfg, { electron, input, ui, cursor, ownWindow, open, onChange, onUserStop }) {
     this.cfg = cfg.control;
     this.guard = cfg.guard;
     this.electron = electron;
     this.input = input;
+    this.ui = ui;
+    this.seen = null; // the windows as they were in the last picture
     this.cursor = cursor;
     this.ownWindow = ownWindow;
     this.open = open;
@@ -60,6 +73,12 @@ export class ScreenControl {
     return [Math.min(w - 1, Math.round((x * w) / shot.width)), Math.min(h - 1, Math.round((y * h) / shot.height))];
   }
 
+  #toShot(x, y) {
+    const { w, h } = this.#display();
+    const shot = this.shotSize();
+    return [Math.round((x * shot.width) / w), Math.round((y * shot.height) / h)];
+  }
+
   #orbCenter() {
     const { scale, w } = this.#display();
     const own = this.ownWindow();
@@ -82,6 +101,8 @@ export class ScreenControl {
     this.cursor.show(...this.at, this.#display().scale);
     try { this.input.userState(); } catch {} // clears an Esc tapped before control started
     this.escDown = false;
+    this.seen = null;
+    this.ui?.begin();
     this.watcher = setInterval(() => this.#watchUser(), 20);
     this.onChange?.({ active: true });
   }
@@ -174,8 +195,94 @@ export class ScreenControl {
 
   // ---------- Steps ----------
 
-  async #click(s, button, count) {
+  #windows() {
+    try { return this.input.windows?.() ?? null; } catch { return null; }
+  }
+
+  // Between the picture and the first step seconds go by. If a window came, went or moved there meanwhile,
+  // the step would hit the wrong thing: say so instead. Later steps of a batch may expect such changes.
+  #sameAsSeen(s) {
+    if (!this.seen || s.el !== undefined) return;
+    const aims = s.x !== undefined && s.y !== undefined && !['type', 'keys', 'open', 'wait'].includes(s.do);
+    const types = s.do === 'type' || (s.do === 'keys' && !/\b(win|windows|meta|super|cmd)\b|alt\s*\+\s*(shift\s*\+\s*)?tab/i.test(s.keys || ''));
+    if (!aims && !types) return;
+    const now = this.#windows();
+    if (!now) return;
+    if (types) {
+      const before = this.seen.find((w) => w.front);
+      const front = now.find((w) => w.front);
+      if (before && front && before.hwnd !== front.hwnd) {
+        throw new Error(`${nameOf(front)} came to the front after the last screenshot, so the typing would have gone there.`);
+      }
+      return;
+    }
     const [x, y] = this.#toPhysical(s.x, s.y);
+    const before = topAt(this.seen, x, y);
+    const at = topAt(now, x, y);
+    if (before?.hwnd !== at?.hwnd) throw new Error(`${nameOf(at)} is at that place now; it was not there in the last screenshot.`);
+    if (at && ['x', 'y', 'w', 'h'].some((k) => Math.abs(at[k] - before[k]) > MOVED_BY)) {
+      throw new Error(`${nameOf(at)} moved or changed size after the last screenshot.`);
+    }
+  }
+
+  // An element of the list, as it is now. Scrolls it into view when needed.
+  async #locate(id) {
+    const ask = async (command, args) => {
+      try {
+        return await this.ui.ask(command, { id, ...args });
+      } catch (err) {
+        throw new Error(`Element ${id}: ${err.message}.`);
+      }
+    };
+    if (!this.ui?.enabled) throw new Error('There is no list of elements here. Use x and y.');
+    let e = await ask('locate');
+    const { w, h } = this.#display();
+    const out = () => e.offscreen || e.w < 1 || e.h < 1 || e.x + e.w / 2 < 0 || e.y + e.h / 2 < 0 || e.x + e.w / 2 >= w || e.y + e.h / 2 >= h;
+    if (out()) {
+      try {
+        await this.ui.ask('reveal', { id });
+        await sleep(120);
+        e = await ask('locate');
+      } catch {}
+    }
+    this.#check();
+    const [x, y] = e.point || [Math.round(e.x + e.w / 2), Math.round(e.y + e.h / 2)];
+    const windows = this.#windows();
+    // Some see-through system windows lie over everything without catching clicks, so both ways of looking must agree.
+    const hit = this.input.windowAt?.(x, y) ?? 0;
+    const at = windows && topAt(windows, x, y);
+    const cover = at && at.hwnd !== e.hwnd && (!hit || (hit !== e.hwnd && windows.some((w) => w.hwnd === hit))) ? at : null;
+    return { ...e, x, y, ask, hidden: out(), cover };
+  }
+
+  // Where a step points: an element of the list, or a place in the screenshot.
+  async #place(s) {
+    if (s.el === undefined) return this.#toPhysical(s.x, s.y);
+    const e = await this.#locate(s.el);
+    if (e.hidden) throw new Error(`Element ${s.el} is out of view.`);
+    if (e.cover) throw new Error(`Element ${s.el} is behind ${nameOf(e.cover)}.`);
+    return [e.x, e.y];
+  }
+
+  async #click(s, button, count) {
+    let x;
+    let y;
+    if (s.el === undefined) {
+      [x, y] = this.#toPhysical(s.x, s.y);
+    } else {
+      const e = await this.#locate(s.el);
+      if (!e.enabled) throw new Error(`Element ${s.el} (${e.role} "${e.name}") is disabled right now.`);
+      ({ x, y } = e);
+      if (e.hidden || e.cover) {
+        // The mouse cannot reach it. A plain click can go to the app directly.
+        if (button !== 'left' || count !== 1 || !e.press) {
+          throw new Error(`Element ${s.el} is ${e.cover ? `behind ${nameOf(e.cover)}` : 'out of view'}.`);
+        }
+        if (!e.hidden) await this.#glide(x, y);
+        this.cursor.click(button);
+        return e.ask('press');
+      }
+    }
     await this.#glide(x, y);
     this.#borrowPointer();
     this.cursor.click(button);
@@ -183,7 +290,7 @@ export class ScreenControl {
   }
 
   async #drag(s) {
-    const [x1, y1] = this.#toPhysical(s.x, s.y);
+    const [x1, y1] = await this.#place(s);
     const [x2, y2] = this.#toPhysical(s.toX, s.toY);
     await this.#glide(x1, y1);
     this.#borrowPointer();
@@ -212,6 +319,57 @@ export class ScreenControl {
     }
   }
 
+  // Replaces what is in a field, then reads the field to see that the text really got there.
+  async #fill(s) {
+    if (typeof s.text !== 'string') throw new Error('A fill step needs text.');
+    if (s.el === undefined) throw new Error('A fill step needs el: a field from the list. Without one, click the field and type.');
+    const e = await this.#locate(s.el);
+    if (e.password) throw new Error('This is a password field. The user has to fill it in.');
+    // Ctrl+A in a whole document would replace all of it.
+    if (!['field', 'combobox', 'spinner'].includes(e.role) || !e.editable) throw new Error(`Element ${s.el} (${e.role}) cannot be filled. Click it and type instead.`);
+    if (!e.enabled) throw new Error(`Element ${s.el} is disabled right now.`);
+    await this.#click({ el: s.el }, 'left', 1);
+    await sleep(40);
+    if (!(await e.ask('locate')).focused && !(await e.ask('focus'))) throw new Error(`Element ${s.el} did not take the focus, so nothing was typed.`);
+    this.#check();
+    const before = await this.ui.ask('value', { id: s.el }).catch(() => null);
+    if (before !== '') await this.ui.ask('selectAll', { id: s.el }).catch(() => this.input.keys('ctrl+a'));
+    if (s.text) await this.#type(s.text);
+    else if (before !== '') await this.input.keys('delete');
+    let now = null;
+    for (let i = 0; i < 5; i++) { // apps take a moment to show it
+      await sleep(40);
+      now = await this.ui.ask('value', { id: s.el }).catch(() => null);
+      // Of a very long text only the beginning can be read back.
+      if (now === null || plain(String(now)) === plain([4096, 20000].includes(now.length) ? s.text.slice(0, now.length) : s.text)) return undefined;
+      // The old text is still there, so it had not been selected. Set the field directly.
+      if (i === 2 && before && String(now).length === String(before).length + s.text.length) await e.ask('setText', { text: s.text });
+    }
+    return `Element ${s.el} now holds ${JSON.stringify(String(now).slice(0, 200))}, not exactly the text you gave.`;
+  }
+
+  async #set(s) {
+    if (s.el === undefined || !Number.isFinite(s.value)) throw new Error('A set step needs el and value.');
+    const e = await this.#locate(s.el);
+    if (!e.hidden && !e.cover) {
+      await this.#glide(e.x, e.y);
+      this.cursor.click('left');
+    }
+    const now = await e.ask('set', { value: s.value });
+    return typeof now === 'number' && Math.abs(now - s.value) > 0.01 ? `Element ${s.el} is now at ${now}.` : undefined;
+  }
+
+  // The exact text of an element: longer and more certain than reading a picture.
+  async readText(id, from) {
+    this.#check();
+    if (!this.ui?.enabled) throw new Error('There is no list of elements here. Use screenshot with a region.');
+    try {
+      return await this.ui.ask('text', { id, from });
+    } catch (err) {
+      throw new Error(`Element ${id}: ${err.message}.`);
+    }
+  }
+
   async #paste(text) {
     const { clipboard } = this.electron;
     const image = clipboard.readImage();
@@ -232,8 +390,10 @@ export class ScreenControl {
       case 'right_click': return this.#click(s, 'right', 1);
       case 'middle_click': return this.#click(s, 'middle', 1);
       case 'drag': return this.#drag(s);
+      case 'fill': return this.#fill(s);
+      case 'set': return this.#set(s);
       case 'move': {
-        const [x, y] = this.#toPhysical(s.x, s.y);
+        const [x, y] = await this.#place(s);
         await this.#glide(x, y);
         this.#borrowPointer();
         this.input.move(x, y);
@@ -241,17 +401,21 @@ export class ScreenControl {
         return undefined;
       }
       case 'scroll': {
-        const [x, y] = this.#toPhysical(s.x, s.y);
+        const [x, y] = await this.#place(s);
         await this.#glide(x, y);
         this.#borrowPointer();
-        return this.#through(x, y, () => this.input.scroll(x, y, s.amount ?? -5));
+        return this.#through(x, y, async () => {
+          if (s.amount || !s.sideways) await this.input.scroll(x, y, s.amount ?? -5);
+          if (s.sideways) await this.input.scroll(x, y, s.sideways, true);
+        });
       }
       case 'type':
         if (!s.text) throw new Error('A type step needs text.');
+        if (s.el !== undefined) await this.#click({ el: s.el }, 'left', 1);
         return this.#type(s.text);
       case 'keys':
         if (!s.keys) throw new Error('A keys step needs keys.');
-        return this.input.keys(s.keys);
+        return this.input.keys(s.keys, s.ms ? { holdMs: Math.min(10000, s.ms), check: () => this.#check() } : undefined);
       case 'open': {
         if (!s.text) throw new Error('An open step needs text: what to open.');
         const before = this.#glance();
@@ -277,11 +441,15 @@ export class ScreenControl {
     this.hovering = false;
     let done = 0;
     let note = 'Done.';
+    const remarks = [];
     try {
+      this.input.checkDesktop?.();
       for (const s of steps) {
         this.#check();
         if (s.do !== 'move') this.hovering = false;
-        await this.#step(s);
+        if (!done) this.#sameAsSeen(s);
+        const remark = await this.#step(s);
+        if (typeof remark === 'string') remarks.push(remark);
         done++;
         if (done < steps.length) await sleep(35);
       }
@@ -293,7 +461,7 @@ export class ScreenControl {
     }
     await this.settle();
     this.#check();
-    return note;
+    return [note, ...remarks].join(' ');
   }
 
   // ---------- Seeing ----------
@@ -352,6 +520,21 @@ export class ScreenControl {
     }
   }
 
+  // The picture together with the list of real buttons and fields in the app in front.
+  async look() {
+    const windows = this.#windows();
+    const { w, h } = this.#display();
+    const front = windows?.find((x) => x.front);
+    // Menus, drop-downs and dialogs are windows of their own, above the app or of the same program.
+    const near = front ? windows.slice(0, 12).filter((x) => x === front || (x.pid === front.pid && windows.indexOf(x) < windows.indexOf(front))) : [];
+    const hwnds = [front, ...near.filter((x) => x !== front)].filter(Boolean).slice(0, 5).map((x) => x.hwnd);
+    const listing = this.cfg.elements === false || !this.ui ? null : this.ui.list(hwnds, { w, h });
+    const shot = await this.screenshot();
+    this.seen = windows;
+    const list = await listing;
+    return { ...shot, elements: list ? describe(list, (x, y) => this.#toShot(x, y)) : '' };
+  }
+
   // region (screenshot pixels): that part at full sharpness, to read small text.
   async screenshot(region) {
     const own = this.active ? null : this.ownWindow();
@@ -360,6 +543,7 @@ export class ScreenControl {
       await sleep(40);
     }
     try {
+      this.input.checkDesktop?.();
       const { w, h } = this.#display();
       const shot = this.shotSize();
       let from = { x: 0, y: 0, w, h };

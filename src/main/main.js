@@ -12,6 +12,7 @@ import { ScreenControl } from './control.js';
 import { ControlAgent, isScreenCommand } from './controlAgent.js';
 import { CursorWindow } from './cursorWindow.js';
 import { WinInput } from './winInput.js';
+import { UiElements } from './uiElements.js';
 import { MemoryStore, memoryTools } from './memory.js';
 import { ChatStore } from './chats.js';
 import { AgentTeam } from './agents.js';
@@ -615,6 +616,7 @@ app.whenReady().then(() => {
   control = new ScreenControl(cfg, {
     electron: { screen, clipboard, nativeImage },
     input,
+    ui: new UiElements(),
     cursor,
     ownWindow: () => (win && !win.isDestroyed() ? win : null),
     open: openTarget,
