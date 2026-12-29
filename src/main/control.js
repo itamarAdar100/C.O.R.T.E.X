@@ -30,10 +30,10 @@ const nameOf = (w) => (w?.title ? `"${w.title.replace(/\s+/g, ' ').slice(0, 80)}
 const plain = (t) => t.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trimEnd();
 
 export class ScreenControl {
-  // input: WinInput. ui: UiElements, the real buttons and fields. cursor: CursorWindow. ownWindow(): the orb's window. open(target): launches something.
+  // input: WinInput. ui: UiElements, the real buttons and fields. cursor: CursorWindow. ownWindow(): the orb's window. ownBounds(): the part of it you can see. open(target): launches something.
   // electron: its { screen, clipboard, nativeImage }.
   // onChange({active}): control started or ended. onUserStop(): Esc was pressed twice.
-  constructor(cfg, { electron, input, ui, cursor, ownWindow, open, onChange, onUserStop }) {
+  constructor(cfg, { electron, input, ui, cursor, ownWindow, ownBounds, open, onChange, onUserStop }) {
     this.cfg = cfg.control;
     this.guard = cfg.guard;
     this.electron = electron;
@@ -42,6 +42,7 @@ export class ScreenControl {
     this.seen = null; // the windows as they were in the last picture
     this.cursor = cursor;
     this.ownWindow = ownWindow;
+    this.ownBounds = ownBounds;
     this.open = open;
     this.onChange = onChange;
     this.onUserStop = onUserStop;
@@ -83,7 +84,7 @@ export class ScreenControl {
     const { scale, w } = this.#display();
     const own = this.ownWindow();
     if (!own || !own.isVisible()) return [Math.round(w / 2), 0];
-    const b = own.getBounds();
+    const b = this.ownBounds();
     return [Math.round((b.x + b.width / 2) * scale), Math.round((b.y + b.height / 2) * scale)];
   }
 
@@ -156,7 +157,7 @@ export class ScreenControl {
     const own = this.ownWindow();
     if (!own || !own.isVisible()) return false;
     const { scale } = this.#display();
-    const b = own.getBounds();
+    const b = this.ownBounds();
     return x >= b.x * scale && x < (b.x + b.width) * scale && y >= b.y * scale && y < (b.y + b.height) * scale;
   }
 
@@ -485,7 +486,7 @@ export class ScreenControl {
     if (this.at) blank(this.at[0] - r, this.at[1] - r, this.at[0] + r, this.at[1] + r);
     const own = this.ownWindow();
     if (own?.isVisible()) {
-      const b = own.getBounds();
+      const b = this.ownBounds();
       blank(b.x * scale, b.y * scale, (b.x + b.width) * scale, (b.y + b.height) * scale);
     }
     return view;

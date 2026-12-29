@@ -58,7 +58,7 @@ let keyWatch; // separate helper, so waiting for a key release never blocks scre
 let holding = false;
 const ORB_GAP = 16; // the orb rests this far below the top edge, and falls through it when it goes idle
 let tuckedNow = false;
-let pourFrom = null; // the window's bounds before it was stretched for the pour animation
+let pouring = false; // the orb is falling into the top edge, gone, or coming back
 let turn = 0; // increments on every new request / interruption, so stale audio is dropped
 let ttsChain = Promise.resolve();
 let chunker = new SentenceChunker();
@@ -71,20 +71,39 @@ function orbBox() {
   return cfg.ui.orbSize + 28; // room for the glow
 }
 
-function sizes(open) {
+// Without the panel the window has room for the pour animation around the orb: the gap it falls
+// through above it, and space beside it where the strings spread. It has that size all the time,
+// because Windows shows one wrong frame whenever a window changes size, and the orb would jump.
+function closedBounds({ x, y }) {
   const o = orbBox();
-  return open ? { width: Math.max(cfg.ui.panelWidth, o), height: cfg.ui.panelHeight + o } : { width: o, height: o };
+  const side = Math.round(o * 0.75);
+  return { x: x - side, y: y - ORB_GAP, width: o + 2 * side, height: o + ORB_GAP };
+}
+
+// The part of the window you can see: the orb, or the panel with the orb.
+function visibleBounds() {
+  const b = win.getBounds();
+  if (panelOpen) return b;
+  const o = orbBox();
+  return { x: b.x + Math.round(o * 0.75), y: b.y + ORB_GAP, width: o, height: o };
+}
+
+// Around the resting orb the window isn't there: clicks reach what is underneath.
+function shapeWindow() {
+  const o = orbBox();
+  win.setShape(panelOpen || pouring ? [] : [{ x: Math.round(o * 0.75), y: ORB_GAP, width: o, height: o }]);
 }
 
 // The orb sits at the right of the window, below the panel or (near the top of the
 // screen) above it. Keep it fixed on screen when the panel opens and closes.
 function setPanel(open) {
   if (!win || open === panelOpen) return;
-  const b = win.getBounds();
+  const b = visibleBounds();
   const o = orbBox();
   let orb = { x: b.x + b.width - o, y: panelOpen && !panelBelow ? b.y + b.height - o : b.y };
   if (!open && orbHome && b.x === orbHome.winX && b.y === orbHome.winY) orb = orbHome.orb; // window wasn't moved
-  const { width, height } = sizes(open);
+  const width = open ? Math.max(cfg.ui.panelWidth, o) : o;
+  const height = open ? cfg.ui.panelHeight + o : o;
   const wa = screen.getDisplayNearestPoint({ x: orb.x + o / 2, y: orb.y + o / 2 }).workArea;
   if (open) panelBelow = orb.y + o / 2 < wa.y + wa.height / 2;
   let x = orb.x + o - width;
@@ -92,7 +111,8 @@ function setPanel(open) {
   x = Math.max(wa.x, Math.min(x, wa.x + wa.width - width));
   y = Math.max(wa.y, Math.min(y, wa.y + wa.height - height));
   panelOpen = open;
-  win.setBounds({ x, y, width, height });
+  win.setBounds(open ? { x, y, width, height } : closedBounds({ x, y }));
+  shapeWindow();
   if (open) {
     const now = win.getBounds();
     orbHome = { orb, winX: now.x, winY: now.y };
@@ -102,15 +122,12 @@ function setPanel(open) {
 }
 
 function createWindow() {
-  const { width, height } = sizes(false);
+  const o = orbBox();
   const wa = screen.getPrimaryDisplay().workArea;
-  const pos = (cfg.ui.startAt === 'remember' && cfg.ui.position) || { x: Math.round(wa.x + (wa.width - width) / 2), y: wa.y + ORB_GAP };
+  const pos = (cfg.ui.startAt === 'remember' && cfg.ui.position) || { x: Math.round(wa.x + (wa.width - o) / 2), y: wa.y + ORB_GAP };
 
   win = new BrowserWindow({
-    width,
-    height,
-    x: pos.x,
-    y: pos.y,
+    ...closedBounds(pos),
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
@@ -130,6 +147,7 @@ function createWindow() {
       backgroundThrottling: false,
     },
   });
+  shapeWindow();
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setVisibleOnAllWorkspaces(true);
   win.loadFile(path.join(APP_DIR, 'src', 'renderer', 'index.html'));
@@ -559,46 +577,34 @@ function registerIpc() {
   });
   ipcMain.on('ui:dragEnd', () => {
     if (panelOpen) return;
-    const b = win.getBounds();
+    const b = visibleBounds();
     saveUiState(cfg, { position: { x: b.x, y: b.y } });
   });
   // Glides the orb to the top edge of its screen, before it slides out of view.
   ipcMain.handle('ui:goToTop', async () => {
-    const from = win.getBounds();
+    const from = visibleBounds();
     const top = screen.getDisplayMatching(from).workArea.y + ORB_GAP;
     const steps = Math.min(24, Math.ceil(Math.abs(from.y - top) / 8));
     let expected = from.y;
     for (let i = 1; i <= steps; i++) {
       await new Promise((r) => setTimeout(r, 15));
-      const b = win.getBounds();
+      const b = visibleBounds();
       if (panelOpen || Math.abs(b.y - expected) > 2) return; // opened or dragged meanwhile
       const t = i / steps;
       expected = Math.round(from.y + (top - from.y) * t * t * (3 - 2 * t));
-      win.setBounds({ ...b, y: expected });
+      win.setBounds(closedBounds({ x: b.x, y: expected }));
     }
   });
   // While hidden, clicks go through to whatever is underneath.
   ipcMain.on('ui:tucked', (_e, on) => {
     tuckedNow = !!on;
-    win.setIgnoreMouseEvents(tuckedNow || !!pourFrom);
+    win.setIgnoreMouseEvents(tuckedNow || pouring);
   });
-  // For the pour animation the window reaches up to the screen's edge (the gap above the
-  // orb is what it falls through) and is wider, so the strings can spread. Clicks pass through.
+  // During the pour animation the whole window shows, and clicks pass through it.
   ipcMain.handle('ui:pourMode', (_e, on) => {
-    if (on && !pourFrom) {
-      const b = win.getBounds();
-      const o = orbBox();
-      const top = screen.getDisplayMatching(b).bounds.y;
-      const w = Math.round(o * 2.5);
-      pourFrom = b;
-      win.setIgnoreMouseEvents(true);
-      win.setBounds({ x: Math.round(b.x + b.width - o / 2 - w / 2), y: top, width: w, height: b.y + b.height - top });
-    } else if (!on && pourFrom) {
-      const b = pourFrom;
-      pourFrom = null;
-      if (!panelOpen) win.setBounds(b);
-      win.setIgnoreMouseEvents(tuckedNow);
-    }
+    pouring = !!on;
+    win.setIgnoreMouseEvents(tuckedNow || pouring);
+    shapeWindow();
   });
 }
 
@@ -619,6 +625,7 @@ app.whenReady().then(() => {
     ui: new UiElements(),
     cursor,
     ownWindow: () => (win && !win.isDestroyed() ? win : null),
+    ownBounds: visibleBounds,
     open: openTarget,
     onChange: ({ active }) => {
       if (active) settings.minimize(); // it would cover the screen Cortex is about to use
