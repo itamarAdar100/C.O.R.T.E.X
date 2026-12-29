@@ -259,6 +259,7 @@ export class Connections {
           waiting.delete(r.name);
           if (current(r.name)) this.#set(r.name, r);
         }
+        for (const n of waiting) if (!current(n)) waiting.delete(n); // removed or changed meanwhile
       }
       for (const n of waiting) if (current(n)) this.#set(n, { status: 'failed', error: 'It did not answer in time.' });
     } catch (err) {

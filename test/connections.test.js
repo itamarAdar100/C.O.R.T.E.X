@@ -96,6 +96,14 @@ test('each connection shows how it went; one removed meanwhile does not come bac
   assert.ok(!connections.status.has('gone'));
 });
 
+test('removing a connection ends the check that still waits for it', async () => {
+  const { connections, log } = setup(async (names) => names.map((name) => ({ name, status: 'pending' })));
+  connections.add({ text: '{"slow":{"command":"a"}}' });
+  await connections.remove('slow');
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.ok(log.includes('closed'));
+});
+
 test('signing in opens the browser and waits; removing signs out', async () => {
   let signedIn = false;
   const { connections, log } = setup(async (names, l) => {
