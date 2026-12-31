@@ -223,3 +223,30 @@ test('a slow or hung app never holds up the picture', async () => {
   assert.equal(kills, 1);
   await assert.rejects(hung, /did not answer/);
 });
+
+test('a stopped batch never goes on, even when the next job starts at once', async () => {
+  const { control, log } = setup();
+  const old = control.act([{ do: 'wait', ms: 5000 }, { do: 'keys', keys: 'enter' }]);
+  await new Promise((r) => setTimeout(r, 60));
+  const from = Date.now();
+  control.stop();
+  await control.idle();
+  assert.ok(Date.now() - from < 500, 'a stop ends a wait at once');
+  control.begin();
+  assert.equal(await control.act([{ do: 'keys', keys: 'a' }]), 'Done.');
+  await assert.rejects(old, Stopped);
+  assert.deepEqual(log, ['keys a']);
+  control.end();
+});
+
+test('steps of a job that was stopped while they waited are not done', async () => {
+  const { control, log } = setup();
+  const job = new AbortController();
+  const first = control.act([{ do: 'wait', ms: 100 }]);
+  const late = control.act([{ do: 'keys', keys: 'enter' }], job.signal);
+  job.abort();
+  await first;
+  await assert.rejects(late, Stopped);
+  assert.deepEqual(log, []);
+  control.end();
+});

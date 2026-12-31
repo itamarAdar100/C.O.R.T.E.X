@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import dotenv from 'dotenv';
 import { Guard } from './guard.js';
+import { Outbound } from './outbound.js';
 
 export const DEFAULTS = {
   // FREE by default. Paid providers are one setting away (see README "Switching to paid").
@@ -128,7 +129,8 @@ export const DEFAULTS = {
     // 'ask' = Cortex asks you before running commands, editing files or controlling the screen.
     // 'auto' = everything runs without asking (only if you really trust it).
     approvalMode: 'ask',
-    // Tools that never need approval.
+    // Tools that never need approval. WebFetch still asks before it opens an address that the model made up itself
+    // after reading something from outside (outbound.js).
     autoAllowTools: [
       'Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'TodoWrite',
       'mcp__cortex__screenshot',
@@ -188,8 +190,11 @@ function deepMerge(base, extra) {
 
 export function loadConfig({ userDataDir, appDir, documentsDir }) {
   // .env next to the app, then in the user data folder (the latter wins).
+  const ownEnv = new Set(); // what came from there: programs that Claude starts don't get it (claudeEnv)
   for (const p of [path.join(appDir, '.env'), path.join(userDataDir, '.env')]) {
-    if (fs.existsSync(p)) dotenv.config({ path: p, override: true, quiet: true });
+    if (!fs.existsSync(p)) continue;
+    const { parsed } = dotenv.config({ path: p, override: true, quiet: true });
+    for (const name of Object.keys(parsed || {})) ownEnv.add(name);
   }
 
   const configPath = path.join(userDataDir, 'config.json');
@@ -205,6 +210,7 @@ export function loadConfig({ userDataDir, appDir, documentsDir }) {
   if (!cfg.claude.workspace) cfg.claude.workspace = os.homedir();
   if (!cfg.projects.root) cfg.projects.root = path.join(documentsDir || path.join(os.homedir(), 'Documents'), 'Cortex Projects');
 
+  cfg.ownEnv = ownEnv;
   cfg.keys = {
     groq: process.env.GROQ_API_KEY || '',
     openai: process.env.OPENAI_API_KEY || '',
@@ -225,6 +231,7 @@ export function loadConfig({ userDataDir, appDir, documentsDir }) {
   resolveStt(cfg);
   cfg.configPath = configPath;
   cfg.guard = new Guard({ appDir, dataDir: userDataDir });
+  cfg.outbound = new Outbound();
   return cfg;
 }
 

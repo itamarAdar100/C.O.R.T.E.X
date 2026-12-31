@@ -121,9 +121,10 @@ export class ControlAgent {
     ];
   }
 
-  #tools() {
+  // job: { signal } of the one job these tools belong to, so a call that comes late can't act in the next job.
+  #tools(job) {
     const guarded = (fn) => async (args) => {
-      const signal = this.abort?.signal;
+      const { signal } = job;
       if (!signal || signal.aborted) return { content: [{ type: 'text', text: 'Stopped by the user.' }], isError: true };
       try {
         return { content: await fn(args, signal) };
@@ -143,7 +144,7 @@ export class ControlAgent {
           if (answer !== 'allow') return [{ type: 'text', text: 'The user said no to this step. Do not do it another way.' }];
           this.control.refocus();
         }
-        return this.#see(await this.control.act(steps));
+        return this.#see(await this.control.act(steps, signal));
       })),
       tool('screenshot', 'A new picture of the screen. With region (pixels of the full screenshot), an enlarged picture of that part, ' +
         'for reading small text; coordinates for act always stay those of the full screenshot.', {
@@ -162,7 +163,8 @@ export class ControlAgent {
   #options() {
     const abort = new AbortController();
     const c = this.cfg.control;
-    return {
+    const job = { signal: null };
+    return { job, options: {
       abortController: abort,
       cwd: this.cfg.claude.workspace,
       model: c.model,
@@ -175,17 +177,17 @@ export class ControlAgent {
       permissionMode: 'default',
       // Only Cortex's own tools exist here; they do their own asking.
       canUseTool: async (_name, input) => ({ behavior: 'allow', updatedInput: input }),
-      mcpServers: { cortex: createSdkMcpServer({ name: 'cortex', version: '0.4.0', alwaysLoad: true, tools: this.#tools() }) },
+      mcpServers: { cortex: createSdkMcpServer({ name: 'cortex', version: '0.4.0', alwaysLoad: true, tools: this.#tools(job) }) },
       env: claudeEnv(this.cfg),
-    };
+    } };
   }
 
   // Starts the next session's process now, so a task does not wait for it.
   prepare() {
     if (this.warm) return;
-    const options = this.#options();
+    const { job, options } = this.#options();
     this.warm = startup({ options }).then(
-      (w) => ({ query: (p) => w.query(p), close: () => w.close(), abort: options.abortController }),
+      (w) => ({ query: (p) => w.query(p), close: () => w.close(), abort: options.abortController, job }),
       (err) => {
         console.warn('[control] could not start ahead of time:', err.message);
         this.warm = null;
@@ -199,8 +201,8 @@ export class ControlAgent {
     const w = await this.warm;
     this.warm = null;
     if (w) return w;
-    const options = this.#options();
-    return { query: (prompt) => query({ prompt, options }), abort: options.abortController };
+    const { job, options } = this.#options();
+    return { query: (prompt) => query({ prompt, options }), abort: options.abortController, job };
   }
 
   // Does one task and returns one sentence about it.
@@ -218,12 +220,15 @@ export class ControlAgent {
         if (answer !== 'allow' && answer !== 'always') return 'The user declined this action.';
       }
       if (asked.signal.aborted) return 'Stopped by the user.';
+      await this.control.idle(); // the job before this one may still be letting go
+      if (asked.signal.aborted) return 'Stopped by the user.';
       this.control.begin();
       const [session, picture] = await Promise.all([this.#session(), this.control.look()]);
       if (asked.signal.aborted) {
         session.abort.abort();
         return 'Stopped by the user.';
       }
+      session.job.signal = asked.signal;
       asked.signal.addEventListener('abort', () => session.abort.abort());
       return await this.#drive(session, task, picture);
     } catch (err) {

@@ -3,6 +3,7 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { newChat, recap } from './chats.js';
 import { guardHooks } from './guard.js';
+import { Outbound, outboundHooks } from './outbound.js';
 import { connectedServers } from './config.js';
 import { activeSkills } from './skills.js';
 
@@ -37,10 +38,18 @@ export function claudeEnv(cfg) {
   // Claude Code's own notes are per folder and other brains can't see them; Cortex's memory is the only one.
   env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
   env.MCP_TOOL_TIMEOUT = '3600000'; // a job on the screen, or waiting for your OK, can take longer than the usual minute
+  // Your saved keys are for Cortex, not for the commands and connected services that Claude starts.
+  for (const name of cfg.ownEnv || []) if (name !== 'ANTHROPIC_API_KEY') delete env[name];
   if (!cfg.claude.useApiKey) delete env.ANTHROPIC_API_KEY;
   for (const name of Object.keys(env)) if (/^(?:CUSTOM|CORTEX_MCP)_\w+_API_KEY$/i.test(name)) delete env[name]; // only modelBridge.js and the connections themselves need these
   return env;
 }
+
+const joinHooks = (...all) => {
+  const out = {};
+  for (const hooks of all) for (const [event, list] of Object.entries(hooks)) out[event] = [...(out[event] || []), ...list];
+  return out;
+};
 
 // Tools that ask for approval themselves.
 export const ASKS_ITSELF = new Set(['mcp__cortex__control_computer', 'mcp__cortex__use_agent']);
@@ -92,11 +101,15 @@ export class CortexAgent {
 
   async #canUseTool(chat, toolName, input, { signal }) {
     const c = this.cfg.claude;
-    if (c.approvalMode === 'auto' || c.autoAllowTools.includes(toolName) || ASKS_ITSELF.has(toolName) || chat.allow.has(toolName)) {
+    const outbound = c.approvalMode !== 'auto' && !!this.cfg.outbound?.asks(toolName, input, chat.sites);
+    if (!outbound && (c.approvalMode === 'auto' || c.autoAllowTools.includes(toolName) || ASKS_ITSELF.has(toolName) || chat.allow.has(toolName))) {
       return { behavior: 'allow', updatedInput: input };
     }
-    const answer = await this.askApproval({ toolName, input }, signal);
-    if (answer === 'always') chat.allow.add(toolName);
+    const answer = await this.askApproval({ toolName, input, outbound }, signal);
+    if (answer === 'always') {
+      if (outbound) chat.sites.add(Outbound.site(toolName, input));
+      else chat.allow.add(toolName);
+    }
     if (answer === 'allow' || answer === 'always') return { behavior: 'allow', updatedInput: input };
     return { behavior: 'deny', message: 'The user declined this action.' };
   }
@@ -157,6 +170,7 @@ export class CortexAgent {
     const chat = this.#chat(ctx); // stays this one, even if a tool opens another project meanwhile
     const who = own?.other?.id || 'claude';
     const resume = chat.sessions[who];
+    if (resume) this.cfg.outbound?.session(resume, false);
     const earlier = resume ? '' : recap(chat, who);
     const notes = chat.notes.splice(0);
     const before = (earlier && `[${earlier}]\n`) + notes.map((n) => `[Meanwhile, without you: ${n}]\n`).join('');
@@ -181,7 +195,7 @@ export class CortexAgent {
           includePartialMessages: true,
           permissionMode: 'default',
           canUseTool: (name, input, opts) => this.#canUseTool(chat, name, input, opts),
-          hooks: guardHooks(this.cfg.guard),
+          hooks: joinHooks(guardHooks(this.cfg.guard), outboundHooks(this.cfg.outbound, { sites: chat.sites, on: () => c.approvalMode !== 'auto' })),
           // Claude Code's own instructions are long and written for Claude.
           systemPrompt: foreign
             ? `${instructions}\nYou work on ${process.platform === 'win32' ? 'Windows' : process.platform} with real tools for files and commands. Your working folder is ${ctx.cwd}. Use absolute paths, and read a file before you change it.`
@@ -197,7 +211,10 @@ export class CortexAgent {
       });
 
       for await (const msg of q) {
-        if (msg.session_id && !msg.is_error) chat.sessions[who] = msg.session_id;
+        if (msg.session_id && !msg.is_error) {
+          chat.sessions[who] = msg.session_id;
+          this.cfg.outbound?.session(msg.session_id, true);
+        }
 
         if (msg.type === 'stream_event' && msg.parent_tool_use_id === null) {
           const ev = msg.event;

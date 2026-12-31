@@ -6,6 +6,7 @@ import path from 'node:path';
 import AdmZip from 'adm-zip';
 import { loadConfig } from '../src/main/config.js';
 import { AgentTeam } from '../src/main/agents.js';
+import { Improver } from '../src/main/improve.js';
 import { Skills, activeSkills, parseGitHub, parseSkill } from '../src/main/skills.js';
 
 function setup(fetchImpl) {
@@ -94,4 +95,21 @@ test('brains without Claude Code are told to give such tasks to Coder', () => {
   const more = { skills: [{ name: 'Invoices', description: 'How to write one' }], connections: ['notion'] };
   assert.match(team.promptBlock({ handsOn: false, ...more }), /Coder also has these skills[^]*Invoices: How to write one[^]*notion/);
   assert.doesNotMatch(team.promptBlock({ handsOn: true, ...more }), /Invoices|notion/);
+});
+
+test('an odd skill folder does not stop Cortex from starting', () => {
+  const { dir, cfg, skills } = setup();
+  const put = (id, text) => { fs.mkdirSync(file(cfg, 'skills', id), { recursive: true }); fs.writeFileSync(file(cfg, 'skills', id, 'SKILL.md'), text); };
+  put('fine', md('fine'));
+  put('My_Skill v1.2', md('mine')); // copied there by hand
+  put('huge', md('huge'));
+  fs.mkdirSync(file(cfg, 'skills', 'huge', '.venv'));
+  for (let i = 0; i < 2100; i++) fs.writeFileSync(file(cfg, 'skills', 'huge', '.venv', `${i}`), '');
+  fs.mkdirSync(file(cfg, 'skills', 'broken', 'SKILL.md'), { recursive: true }); // can't be read
+  const improver = new Improver(cfg, { dir: path.join(dir, 'improve'), lock: { seal: (t) => Buffer.from(t), open: (b) => b.toString() }, skills });
+  assert.deepEqual(Object.keys(improver.known).sort(), ['My_Skill v1.2', 'fine', 'huge']);
+  assert.deepEqual(skills.unreadable, ['broken']);
+  assert.equal(skills.read('My_Skill v1.2').body, 'Do mine.');
+  assert.equal(skills.read('huge').files.length <= 2000, true);
+  for (const bad of ['..', '../x', 'a/b', 'a\\b', 'c:x']) assert.throws(() => skills.read(bad), /no longer exists/);
 });

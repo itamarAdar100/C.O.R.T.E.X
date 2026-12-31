@@ -51,6 +51,7 @@ export class ScreenControl {
     this.at = null; // where the orange cursor is, in physical pixels
     this.home = null; // where your pointer was, while Cortex is using it
     this.userClicked = false;
+    this.running = Promise.resolve(); // the batch of steps at work
   }
 
   #display() {
@@ -132,6 +133,21 @@ export class ScreenControl {
 
   #check() {
     if (this.stopped) throw new Stopped();
+  }
+
+  // Waits, but notices a stop at once.
+  async #pause(ms) {
+    const end = Date.now() + ms;
+    for (let left = ms; left > 0; left = end - Date.now()) {
+      await sleep(Math.min(50, left));
+      this.#check();
+    }
+  }
+
+  // Resolves when no steps are being done any more. A stopped batch has let go of the mouse and keyboard then, so
+  // begin() can clear the stop without waking it up again.
+  idle() {
+    return this.running;
   }
 
   // Esc twice stops Cortex. A click of yours makes it look again before going on.
@@ -424,13 +440,23 @@ export class ScreenControl {
         await this.#untilChanged(before, 4000);
         return this.settle(250, 3000);
       }
-      case 'wait': return s.ms ? sleep(Math.min(10000, s.ms)) : this.settle(300, 5000);
+      case 'wait': return s.ms ? this.#pause(Math.min(10000, s.ms)) : this.settle(300, 5000);
       default: throw new Error(`Unknown step "${s.do}".`);
     }
   }
 
   // Runs the steps and returns what happened. Never leaves your pointer or a button behind.
-  async act(steps) {
+  // One batch at a time. signal: of the job it belongs to, which may have been stopped while it waited.
+  act(steps, signal) {
+    const run = this.running.then(() => {
+      if (signal?.aborted) throw new Stopped();
+      return this.#act(steps);
+    });
+    this.running = run.then(() => {}, () => {});
+    return run;
+  }
+
+  async #act(steps) {
     this.#check();
     const blocked = this.guard?.check('act', { steps });
     if (blocked) return `Nothing was done. ${blocked}`;
