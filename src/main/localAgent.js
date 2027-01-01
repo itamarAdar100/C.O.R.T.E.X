@@ -4,6 +4,7 @@
 import { z } from 'zod';
 import { VOICE_PROMPT, ASKS_ITSELF } from './agent.js';
 import { localHistory, newChat } from './chats.js';
+import { Outbound } from './outbound.js';
 
 const MAX_STEPS = 10;
 
@@ -80,14 +81,16 @@ export class LocalAgent {
     const blocked = this.cfg.guard?.check(fullName, args);
     if (blocked) return { text: blocked };
     const c = this.cfg.claude;
-    if (!(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || ASKS_ITSELF.has(fullName) || chat.allow.has(fullName))) {
-      const answer = await this.askApproval({ toolName: fullName, input: args }, signal);
-      if (answer === 'always') chat.allow.add(fullName);
+    const outbound = c.approvalMode !== 'auto' && !!this.cfg.outbound?.asks(fullName, args, chat.sites);
+    if (outbound || !(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || ASKS_ITSELF.has(fullName) || chat.allow.has(fullName))) {
+      const answer = await this.askApproval({ toolName: fullName, input: args, outbound }, signal);
+      if (answer === 'always') (outbound ? chat.sites.add(Outbound.site(fullName, args)) : chat.allow.add(fullName));
       if (answer !== 'allow' && answer !== 'always') return { text: 'The user declined this action.' };
     }
     const parsed = z.object(tool.inputSchema).safeParse(args || {});
     if (!parsed.success) return { text: `Invalid arguments: ${parsed.error.message}` };
     const result = await tool.handler(parsed.data, { signal });
+    this.cfg.outbound?.came(fullName, args, '');
     const text = result.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
     const images = result.content.filter((b) => b.type === 'image').map((b) => b.data);
     return { text: text || 'Done.', images };

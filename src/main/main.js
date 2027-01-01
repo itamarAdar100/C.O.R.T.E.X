@@ -240,6 +240,7 @@ function resetSpeech() {
 }
 
 function newConversation() {
+  cfg.outbound.newConversation();
   chats.startNew();
   brains.newConversation();
   pilot.newConversation();
@@ -269,7 +270,8 @@ function queueSpeech(sentence) {
 
 // once: there is no "always" for this one.
 // agent: the name of the agent that asks, if it isn't Cortex itself.
-function askApproval({ toolName, input, once, agent }, signal) {
+// outbound: an address that could carry something out (outbound.js).
+function askApproval({ toolName, input, once, agent, outbound }, signal) {
   return new Promise((resolve) => {
     const id = ++approvalSeq;
     pendingApprovals.set(id, { resolve });
@@ -278,7 +280,7 @@ function askApproval({ toolName, input, once, agent }, signal) {
       resolve('deny');
     });
     if (!panelOpen) setPanel(true);
-    send('approval:request', { id, toolName, once: !!once, agent, input: summarizeInput(toolName, input) });
+    send('approval:request', { id, toolName, once: !!once, agent, outbound: !!outbound, input: summarizeInput(toolName, input) });
   });
 }
 
@@ -286,6 +288,8 @@ function summarizeInput(toolName, input) {
   if (!input) return '';
   if (toolName === 'Bash') return String(input.command || '');
   if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(toolName)) return String(input.file_path || input.notebook_path || '');
+  if (toolName === 'WebFetch') return String(input.url || ''); // all of it: the end is what could give something away
+  if (toolName === 'mcp__cortex__open') return String(input.target || '');
   if (toolName === 'Skill') return String(input.skill || '').replace(/^cortex:/, '');
   if (toolName === 'mcp__cortex__act') return input.confirm || describeSteps(input.steps || []);
   if (toolName === 'mcp__cortex__control_computer') return String(input.task || '');
@@ -303,6 +307,14 @@ function projectInfo() {
     active: projects.active?.id || null,
     projects: projects.list().map((p) => ({ id: p.id, name: p.name })),
   };
+}
+
+// Skill folders that were left out. In a Windows notification, as the panel is usually closed.
+function tellUnreadable(names) {
+  if (!names.length) return;
+  const text = `Left out, because it can't be read: ${names.join(', ')}. Everything else works. The folder is in ${cfg.skillsRoot}.`;
+  console.warn('[skills]', text);
+  if (process.platform === 'win32') tray.displayBalloon({ iconType: 'warning', title: 'Cortex: a skill has a problem', content: text });
 }
 
 function openProject(p) {
@@ -398,6 +410,7 @@ function registerIpc() {
   ipcMain.on('agent:send', async (_e, text) => {
     if (parseQuit(text)) return app.quit();
     used();
+    cfg.outbound.userSaid(text);
     keeper.busy();
     // A message typed during a live conversation joins it instead of ending it. Live models have
     // their own memory and project tools, so only "switch model" is handled here.
@@ -511,28 +524,33 @@ function registerIpc() {
           ? (he ? `${off.label} לא מותקן במחשב.` : `${off.label} is not installed on this computer.`)
           : (he ? `${off.label} כבוי בהגדרות.` : `${off.label} is turned off in Settings.`));
       }
-      // Not a known model: treat it as a normal request.
+      // Not a known model: treat it as a normal request. Unless you stopped it or picked another model meanwhile:
+      // what you said to a local model must not go to the next one.
+      if (!live()) return handlers.onDone({ text: '', aborted: true });
     }
     // "click Save" / "תגלול למטה": straight to the screen, without a round through the main model.
     if (isScreenCommand(text)) {
       const chat = chats.current();
+      const brain = brains.current;
       try {
         const done = await pilot.run(text);
         chats.add(chat, { user: text, assistant: done, by: 'screen' });
-        brains.current.note?.(`the user asked "${text}", and the screen pilot answered "${done}"`);
+        brain.note?.(`the user asked "${text}", and the screen pilot answered "${done}"`);
         if (live()) reply(done);
       } catch (err) {
         handlers.onError(err);
       }
       return;
     }
-    const local = brains.active.type === 'ollama' ? brains.active.id : null;
+    // The model that answers. You may switch to another one before it is done.
+    const { active } = brains;
+    const local = active.type === 'ollama' ? active.id : null;
     const chat = chats.current();
     const project = projects.active;
     brains.current.send(text, {
       ...handlers,
       onDone: (r) => {
-        chats.add(chat, { user: text, assistant: r.text, by: brains.active.type === 'claude' ? 'claude' : brains.active.id });
+        chats.add(chat, { user: text, assistant: r.text, by: active.type === 'claude' ? 'claude' : active.id });
         // Finished in another project: the model opened it for what you asked. Stopped: you moved on yourself.
         keeper.add({ user: text, assistant: r.text, local, project: r.aborted ? project : projects.active });
         handlers.onDone(r);
@@ -720,6 +738,8 @@ app.whenReady().then(() => {
   createWindow();
   setInterval(() => improver.tick(), 5 * 60 * 1000);
   createTray();
+  skills.list();
+  tellUnreadable(skills.unreadable);
 
   keyWatch = input; // hold to talk watches the key release with the same Windows calls
   // Everything the first job on the screen needs, ready before it is asked for.
@@ -736,6 +756,11 @@ app.whenReady().then(() => {
   for (const [accel, fn] of keys) {
     if (accel && !globalShortcut.register(accel, fn)) console.warn(`[hotkeys] ${accel} is taken by another app.`);
   }
+}).catch((err) => {
+  // Without this Cortex would run on with nothing to see, and starting it again would do nothing.
+  console.error('[start]', err);
+  dialog.showErrorBox('Cortex could not start', `${err?.message || err}\n\nYour settings are in ${app.getPath('userData')}.`);
+  app.exit(1);
 });
 
 app.on('second-instance', () => send('ui:toggleVisible', { show: true }));

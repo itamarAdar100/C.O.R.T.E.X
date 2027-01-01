@@ -82,3 +82,27 @@ test('the hook refuses with a reason, and stays out of the way otherwise', async
   assert.equal(no.hookSpecificOutput.permissionDecision, 'deny');
   assert.deepEqual(await run({ tool_name: 'Write', tool_input: { file_path: 'a.js' }, cwd: home }), {});
 });
+
+test('saved keys and the Claude sign-in can not be read or searched, other files can', () => {
+  const read = (file_path) => win.check('Read', { file_path });
+  for (const f of [
+    `${home}\\AppData\\Roaming\\cortex\\.env`, 'c:/users/dana/appdata/roaming/CORTEX/.ENV', `${home}\\cortex\\.env`, `${home}\\.claude\\.credentials.json`,
+    `${home}\\.claude.json`, `${home}\\Documents\\..\\cortex\\.env.`, '\\\\localhost\\C$\\Users\\Dana\\cortex\\.env', `\\\\?\\${home}\\cortex\\.env`,
+  ]) assert.ok(read(f), f);
+  for (const f of [`${home}\\cortex\\.env.example`, `${home}\\Documents\\app\\.env`, `${home}\\AppData\\Roaming\\cortex\\config.json`]) assert.equal(read(f), null, f);
+
+  const grep = (path, cwd) => win.check('Grep', { pattern: 'KEY', ...(path ? { path } : {}) }, cwd);
+  for (const p of [undefined, 'C:\\', home, `${home}\\AppData`, `${home}\\.claude`, `${home}\\cortex\\.env`]) assert.ok(grep(p), p);
+  for (const p of [`${home}\\Documents`, `${home}\\cortex\\src`, 'D:\\work']) assert.equal(grep(p), null, p);
+  assert.equal(grep(undefined, 'D:\\work'), null);
+
+  for (const c of [
+    'grep -rn KEY .', 'grep -rnE "a|b" ~', 'grep KEY -r', 'cd ~ && grep -R KEY', 'grep -r KEY *', 'rg --hidden KEY', 'rg -uu KEY ~', 'findstr /s KEY *.*',
+    'Get-ChildItem -Recurse | Select-String KEY', 'gci $env:APPDATA -Recurse | sls KEY', 'find . -name "*.env" -exec cat {} +', 'bash -c "grep -r KEY ~"',
+    'cat ~/.claude/.credentials.json', 'cat ~/.claude/.cred*', 'type %USERPROFILE%\\.claude\\.credentials.json',
+  ]) assert.ok(sh(c), c);
+  for (const c of [
+    'grep -rn KEY Documents', 'grep KEY notes.txt', 'rg KEY', 'find . -name "*.pdf"', 'Get-ChildItem -Recurse -Filter *.pdf', 'gci Documents -Recurse | sls KEY', 'ls -la ~',
+  ]) assert.equal(sh(c), null, c);
+  assert.equal(sh('grep -rn KEY .', 'D:\\work'), null);
+});

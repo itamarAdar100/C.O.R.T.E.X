@@ -53,14 +53,17 @@ const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 // ---------- Where skills come from ----------
 // All give a Map: path with / -> its contents.
 
-function readFolder(dir) {
+// names: only which files there are, as many as fit, for a folder that is already a skill.
+function readFolder(dir, names = false) {
   const files = new Map();
   let bytes = 0;
   const walk = (at, rel) => {
     for (const f of fs.readdirSync(at, { withFileTypes: true })) {
       if (['.git', 'node_modules', '__pycache__'].includes(f.name)) continue;
       const full = path.join(at, f.name);
+      if (names && files.size >= MAX_FILES) return;
       if (f.isDirectory()) walk(full, `${rel}${f.name}/`);
+      else if (names) files.set(rel + f.name, null);
       else if (f.isFile()) {
         bytes += fs.statSync(full).size;
         if (bytes > MAX_BYTES || files.size >= MAX_FILES) throw new Error(`${TOO_BIG} Choose the folder of the skill itself.`);
@@ -152,6 +155,7 @@ export class Skills {
     this.onChange = onChange;
     this.fetchImpl = fetchImpl;
     this.offered = null; // several were found; waiting for you to pick
+    this.unreadable = []; // folders that list() had to leave out
   }
 
   #dir(id, on = true) {
@@ -159,26 +163,36 @@ export class Skills {
   }
 
   #where(id) {
-    const dir = /^[a-z0-9-]+$/.test(id) && [this.#dir(id), this.#dir(id, false)].find((d) => fs.existsSync(path.join(d, 'SKILL.md')));
+    // A folder you copied there yourself can have any name.
+    const dir = /^[^\\/:]+$/.test(id) && !/^\.+$/.test(id) && [this.#dir(id), this.#dir(id, false)].find((d) => fs.existsSync(path.join(d, 'SKILL.md')));
     if (!dir) throw new Error('This skill no longer exists.');
     return dir;
   }
 
   list() {
+    this.unreadable = [];
     return [true, false].flatMap((on) => {
       const parent = path.dirname(this.#dir('x', on));
       if (!fs.existsSync(parent)) return [];
-      return fs.readdirSync(parent, { withFileTypes: true }).filter((d) => d.isDirectory() && fs.existsSync(path.join(parent, d.name, 'SKILL.md'))).map((d) => {
-        const { name, description } = parseSkill(fs.readFileSync(path.join(parent, d.name, 'SKILL.md'), 'utf8'));
-        return { id: d.name, name: name || d.name, description, on };
+      return fs.readdirSync(parent, { withFileTypes: true }).filter((d) => d.isDirectory() && fs.existsSync(path.join(parent, d.name, 'SKILL.md'))).flatMap((d) => {
+        try {
+          const { name, description } = parseSkill(fs.readFileSync(path.join(parent, d.name, 'SKILL.md'), 'utf8'));
+          return [{ id: d.name, name: name || d.name, description, on }];
+        } catch { // one broken folder must not take the others with it
+          this.unreadable.push(d.name);
+          return [];
+        }
       });
     }).sort((a, b) => a.name.localeCompare(b.name));
   }
 
+  body(id) {
+    return parseSkill(fs.readFileSync(path.join(this.#where(id), 'SKILL.md'), 'utf8')).body;
+  }
+
   read(id) {
-    const dir = this.#where(id);
-    const files = [...readFolder(dir).keys()].filter((f) => f !== 'SKILL.md');
-    return { body: parseSkill(fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8')).body, files };
+    const files = [...readFolder(this.#where(id), true).keys()].filter((f) => f !== 'SKILL.md');
+    return { body: this.body(id), files };
   }
 
   #clean({ name, description, body }) {

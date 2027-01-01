@@ -8,6 +8,7 @@
 import { z } from 'zod';
 import { ASKS_ITSELF } from './agent.js';
 import { newChat, recap } from './chats.js';
+import { Outbound } from './outbound.js';
 
 const URL_BASE = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const OUT_BYTES_PER_MS = (24000 * 2) / 1000; // Gemini speaks 24 kHz, 16-bit mono
@@ -397,12 +398,14 @@ export class LiveAgent {
     const blocked = this.cfg.guard?.check(fullName, args);
     if (blocked) return blocked;
     const c = this.cfg.claude;
-    if (!(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || ASKS_ITSELF.has(fullName) || this.chat.allow.has(fullName))) {
-      const answer = await this.askApproval({ toolName: fullName, input: args }, signal);
-      if (answer === 'always') this.chat.allow.add(fullName);
+    const outbound = c.approvalMode !== 'auto' && !!this.cfg.outbound?.asks(fullName, args, this.chat.sites);
+    if (outbound || !(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || ASKS_ITSELF.has(fullName) || this.chat.allow.has(fullName))) {
+      const answer = await this.askApproval({ toolName: fullName, input: args, outbound }, signal);
+      if (answer === 'always') (outbound ? this.chat.sites.add(Outbound.site(fullName, args)) : this.chat.allow.add(fullName));
       if (answer !== 'allow' && answer !== 'always') return 'The user declined this action.';
     }
     const result = await tool.handler(parsed.data, { signal });
+    this.cfg.outbound?.came(fullName, args, '');
     const text = result.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n') || 'Done.';
     if (name === 'use_agent' && !signal.aborted) this.emit({ type: 'report', agent: parsed.data.agent, text });
     return text;

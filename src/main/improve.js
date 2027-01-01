@@ -162,7 +162,7 @@ export class Improver {
   // A fingerprint of each skill's text, to notice a change that wasn't made in Settings or by a tested fix.
   #skillTexts() {
     return Object.fromEntries((this.skills?.list() || []).map((s) => [s.id,
-      crypto.createHash('sha256').update(JSON.stringify([s.name, s.description, this.skills.read(s.id).body])).digest('hex').slice(0, 16)]));
+      crypto.createHash('sha256').update(JSON.stringify([s.name, s.description, this.skills.body(s.id)])).digest('hex').slice(0, 16)]));
   }
 
   // Deleting a skill's folder by hand is fine; new and changed ones count.
@@ -317,7 +317,7 @@ export class Improver {
 
   // A copy of everything answers depend on, so that "before" and "after" differ only in the change.
   #snapshot() {
-    const skills = (this.skills?.list() || []).filter((s) => s.on !== false).map(({ id: i, name, description }) => ({ id: i, name, description, body: this.skills.read(i).body }));
+    const skills = (this.skills?.list() || []).filter((s) => s.on !== false).map(({ id: i, name, description }) => ({ id: i, name, description, body: this.skills.body(i) }));
     return { rules: structuredClone(this.data.rules), skills, context: this.context('\u0000') };
   }
 
@@ -518,8 +518,8 @@ export class Improver {
       if ((this.data.rules.find((r) => r.id === ch.rule)?.text ?? null) !== from) throw new Error('This was changed again later. Roll back the later change first.');
       this.data.rules = this.#put(this.data.rules, ch.rule, to);
     } else if (ch.kind === 'skill') {
-      const now = this.skills.read(ch.skill); // throws if it was deleted
-      if (now.body !== from.body) throw new Error('This skill was changed again later. Roll back the later change first.');
+      const now = this.skills.body(ch.skill); // throws if it was deleted
+      if (now !== from.body) throw new Error('This skill was changed again later. Roll back the later change first.');
       this.skills.save(ch.skill, { body: to.body });
     } else {
       const project = ch.project ? this.projects.get(ch.project) : null;

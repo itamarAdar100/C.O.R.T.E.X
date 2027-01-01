@@ -21,6 +21,7 @@ export function newChat(project = null, saved = {}) {
     local: new Map(), // local model -> its history
     gemini: null, // lets a new connection continue the conversation
     allow: new Set(), // tools you allowed for this chat
+    sites: new Set(), // websites you allowed for this chat (outbound.js)
     notes: [], // what happened without Claude, told to it with the next message
   };
 }

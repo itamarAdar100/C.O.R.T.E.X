@@ -26,6 +26,7 @@
 - **Controls the computer, fast.** Ask for anything on the screen. The orb turns orange, and an orange cursor of its own clicks, types (Hebrew too), scrolls, drags and opens apps, while your mouse stays where you left it. A separate quick Claude session (Sonnet 5.6) does it, whichever model you talk to. Plain commands such as *"click Save"* / *"תגלול למטה"* start right away.
 - **Knows the real buttons and fields.** In apps that offer it, Cortex reads the buttons, fields and checkboxes from Windows itself instead of guessing from the picture. It hits them exactly, fills fields and checks that the text got there, and never reads passwords. Other apps work from the picture, as before. If a window pops up or moves before a click, Cortex looks again first.
 - **Press Esc twice to stop it.** If you click something yourself meanwhile, it looks at the screen again before going on.
+- **Keeps your keys to itself.** Cortex never opens the files with your saved keys and your Claude sign-in, nor searches through a folder that holds them. After it read a web page or anything else from outside, it asks before opening an address that it wrote itself, so you see what the address would carry.
 - **Asks before risky steps.** Commands that change things, file edits and jobs on the screen show an Allow / Always / Deny card. During a job on the screen it asks again before sending, buying or deleting something. Read-only actions run straight away.
 
 ## Cost: free except your Claude subscription
@@ -38,6 +39,8 @@
 | Text to speech | **Microsoft Edge neural voices** (Avri / Hila for Hebrew), with a fallback to the built-in Windows voices | `tts.provider: "openai"` or `"elevenlabs"` |
 
 Even if `ANTHROPIC_API_KEY` is set on your PC, Cortex ignores it by default, so it never bills an API account by accident.
+
+**Whose Claude account is used?** Always that of the person who runs Cortex. It uses the Claude Code sign-in of the computer it is on. This repository holds no account and no keys: whoever downloads it signs in with their own subscription and adds their own keys.
 
 ## Setup (Windows 11)
 
@@ -107,7 +110,7 @@ The settings screen covers what most people change, and its changes take effect 
 - **Code changes (level 4):** when a rule or skill can't fix a correction, or when you choose **Look for a code fix**, Claude reads a copy of the program and writes a small change. Cortex tests it in a closed-off copy that can't write to your files, start programs or read your keys. A change that passes is installed without asking you, and counts after a restart. The tests show that it works, not that it is harmless; Settings shows every change, with a rollback. Files with the approval step, permissions, settings, tests or this loop are locked even then. An installed change is an uncommitted edit in Cortex's folder: if Cortex doesn't start afterwards, `git diff` there shows it and `git restore <file>` undoes it.
 - **What Cortex can't change:** its own program and tests, its settings, the self-improvement data, and Claude Code's permission files (`.claude/settings*.json`, and the skills, agents, commands and hooks in any `.claude` folder). This holds for every model and agent, even with approvals turned off. So work on Cortex's own code from Claude Code itself, not through Cortex. Cortex runs under your Windows account, so a disguised command could still get past this. If permissions, tests or skills change that way, or when you edit those by hand, self-improvement pauses and asks you in Settings; changed permissions don't count until you accept them.
 - **Controlling the computer** (`control`): `model` (`claude-sonnet-5-6`; `claude-opus-5-6` for hard jobs), `effort`, `cursorSpeed` (`fast` / `balanced` / `calm`), `shotWidth`, and `approval`: `"task"` asks before each job, `"risky"` starts at once and asks only before sending, buying or deleting. `elements: false` makes it work from pictures only.
-- **Approvals:** `claude.approvalMode: "auto"` turns off the prompts. Only do that if you fully trust what you ask it to do.
+- **Approvals:** `claude.approvalMode: "auto"` turns off the prompts. Only do that if you fully trust what you ask it to do. It also turns off the question about addresses that Cortex wrote itself; the files with your keys stay closed.
 - **Voices:** `tts.edgeVoiceHebrew` (`he-IL-AvriNeural` or `he-IL-HilaNeural`) and `tts.edgeVoiceEnglish`.
 - **Local speech models:** `stt.localModel` works out whether you spoke Hebrew or English and transcribes English; `stt.localModelHebrew` ([ivrit.ai](https://huggingface.co/ivrit-ai)) transcribes Hebrew. On weak PCs, set `localModel` to `"onnx-community/whisper-small"`, and `localModelHebrew` to `""` to use one model for both (less accurate). `stt.languages` lists the languages you speak.
 
@@ -133,6 +136,7 @@ I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech
 | `src/main/improve.js` | Self-improvement: corrections, one tested change at a time, history and rollback, the signed data file |
 | `src/main/codeFix.js` | Level 4: writes a code change from a copy it can only read, and tests it there |
 | `src/main/guard.js` | What Cortex may never change by itself, checked before every tool call |
+| `src/main/outbound.js` | Asks before an address that could carry something out is opened |
 | `src/main/chats.js` | Conversations: each project continues its own, saved in the project's folder |
 | `src/main/projects.js` | Project folders (full Claude Code projects), commands and tools |
 | `src/main/agents.js` | The agents Cortex manages: reads their notes, tells every brain about them, runs their jobs (`use_agent`) |
@@ -155,6 +159,7 @@ I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech
 | `src/renderer/app.js` | Mic recording, silence detection, playback queue, panel |
 | `src/renderer/live.js`, `mic-worklet.js` | Gemini Live microphone streaming, playback and transcript |
 | `src/renderer/stt-worker.js` | Local Whisper (transformers.js, WebGPU or CPU) |
+| `src/renderer/stt-models.js` | Loads the speech models on the graphics chip, or on the processor if it can't run them |
 | `src/renderer/stt-core.js` | Works out the spoken language and picks the speech model for it |
 
 ## Development

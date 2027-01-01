@@ -1,6 +1,8 @@
 // What Cortex may never change by itself, whatever the approval settings are: its own program (with its tests and the
 // approval step), its settings, the self-improvement data, and Claude Code's permission files.
-// Its memory stays open to it. Reading is not blocked for Claude Code's Read, Glob and Grep.
+// Its memory stays open to it. Reading is not blocked for Claude Code's Read, Glob and Grep, except for the files that
+// hold your saved keys and the sign-in to Claude: nothing Cortex does needs those.
+// Nor may it search the contents of a folder around them.
 //
 // Every tool call passes here first. File tools name their file, so those are certain. A shell command is only text:
 // the usual ways to write a path are recognised, a disguised one may not be. improve.js notices such a change afterwards.
@@ -19,6 +21,8 @@ const ONLY_WORDS = /^(?:echo|printf|write-output|write-host|grep|rg|findstr|sele
 // Skills bring scripts of their own, which commands may run and read, but not change.
 const WRITES = /^(?:tee|touch|truncate|mkdir|md|install|unzip|tar|patch|git|rm|del|erase|rd|rmdir|ri|mv|move|ren|rename|new-item|ni|set-content|sc|add-content|ac|clear-content|out-file|remove-item|move-item|rename-item|expand-archive)$/;
 const COPIES = /^(?:cp|copy|xcopy|robocopy|copy-item|cpi|ln|mklink|rsync|curl|wget|iwr|invoke-webrequest)$/;
+const SEARCHES = /^(?:grep|egrep|fgrep|zgrep|rg|ag|findstr)$/;
+const LISTS = /^(?:find|get-childitem|gci|ls|dir)$/;
 const CHANGES_FOLDER = new Set(['cd', 'chdir', 'pushd', 'sl', 'set-location', 'push-location']);
 
 export class Guard {
@@ -36,6 +40,9 @@ export class Guard {
     this.roots = [...both(appDir), ...both(dataDir), ...both(this.path.join(home, '.claude.json'))];
     this.open = both(this.path.join(dataDir, 'memory'));
     this.scripts = both(this.path.join(dataDir, 'claude-plugin', 'skills'));
+    const claudeDir = env.CLAUDE_CONFIG_DIR || this.path.join(home, '.claude');
+    this.secretFiles = [this.path.join(dataDir, '.env'), this.path.join(appDir, '.env'), this.path.join(claudeDir, '.credentials.json'), this.path.join(home, '.claude.json')];
+    this.secrets = [...new Set(this.secretFiles.flatMap(both))];
   }
 
   // One way to write each path: forward slashes, and on Windows lower case, without trailing dots or stream names.
@@ -43,7 +50,8 @@ export class Guard {
     let s = this.path.normalize(p);
     if (this.win) {
       s = s.replace(/^\\\\[?.]\\/, '').toLowerCase().split(/[\\/]/)
-        .map((x, i) => (i ? x.replace(/:.*$/, '').replace(/(?<=[^.])[. ]+$/, '') : x)).join('/');
+        .map((x, i) => (i ? x.replace(/:.*$/, '').replace(/(?<=[^.])[. ]+$/, '') : x)).join('/')
+        .replace(/^\/\/[^/]+\/([a-z])\$(?=\/|$)/, '$1:'); // \\localhost\C$\x is C:\x
     }
     return s.length > 1 ? s.replace(/\/+$/, '') : s;
   }
@@ -73,6 +81,51 @@ export class Guard {
     });
   }
 
+  isSecret(file, cwd = this.home) {
+    const full = this.path.resolve(cwd, file);
+    return [full, this.#follow(full)].some((x) => this.secrets.includes(this.#norm(x)));
+  }
+
+  // Would searching this folder show what is in one of those files?
+  #holdsSecret(dir, cwd) {
+    // "*" and "x/*.txt": the folder in front of it.
+    const full = this.path.resolve(cwd, String(dir).replace(/(^|[\\/])[^\\/]*[*?[].*$/, '$1') || '.');
+    const at = [full, this.#follow(full)].map((x) => `${this.#norm(x).replace(/\/$/, '')}/`);
+    return this.secretFiles.some((f) => (!this.real || fs.existsSync(f)) && [f, this.#follow(f)].map((x) => this.#norm(x)).some((x) => at.some((p) => x.startsWith(p))));
+  }
+
+  // Claude Code runs commands that only read without asking, so a search through a whole folder could show the keys in it.
+  #searches(text, cwd) {
+    if (!cwd) return false;
+    const expanded = this.#expand(text);
+    for (const [, , inner] of expanded.matchAll(/(["'])((?:(?!\1)[\s\S])*\s(?:(?!\1)[\s\S])*)\1/g)) if (this.#searches(inner, cwd)) return true;
+    const opens = /-exec|-ok|\bxargs\b|\b(?:select-string|sls|get-content|gc|cat|type|foreach-object|foreach)\b|%\s*\{/i.test(expanded);
+    let at = cwd;
+    for (const [part] of expanded.matchAll(/(?:"[^"]*"|'[^']*'|[^;&|\r\n"'])+/g)) {
+      const words = this.#words(part);
+      if (CHANGES_FOLDER.has(words[0]?.toLowerCase())) {
+        at = this.path.resolve(at, words.slice(1).find((w) => !w.startsWith('-')) || this.home);
+        continue;
+      }
+      const verbs = words.map((w) => w.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, ''));
+      const i = verbs.findIndex((v) => SEARCHES.test(v) || LISTS.test(v));
+      if (i === -1) continue;
+      const rest = words.slice(i + 1);
+      const option = (w) => /^-/.test(w) || (verbs[i] === 'findstr' && /^\/\w/.test(w));
+      const has = (re) => rest.some((w) => option(w) && re.test(w));
+      let deep;
+      if (/grep$/.test(verbs[i])) deep = has(/^-\w*[rR]|^--(?:dereference-)?recursive|^--directories=recurse/) || rest.includes('recurse');
+      else if (verbs[i] === 'rg' || verbs[i] === 'ag') deep = has(/^--hidden|^-\w*[.u]|^--unrestricted/); // else they skip files whose name starts with a dot
+      else if (verbs[i] === 'findstr') deep = has(/^\/s/i);
+      else deep = opens && (verbs[i] === 'find' || has(/^-(?:\w*R|r|re\w*|dep\w*)$|^-recurse/i));
+      if (!deep) continue;
+      const places = rest.filter((w) => !option(w)).slice(SEARCHES.test(verbs[i]) ? 1 : 0) // the first is what to look for
+        .filter((w) => !this.real || /[*?[]/.test(w) || fs.existsSync(this.path.resolve(at, w)));
+      if ((places.length ? places : ['.']).some((p) => this.#holdsSecret(p, at))) return true;
+    }
+    return false;
+  }
+
   // "~/x", "%APPDATA%\x", "$env:APPDATA\x", "$HOME/x", "/c/Users/x" -> the full path.
   #expand(text) {
     let s = text
@@ -98,7 +151,7 @@ export class Guard {
     const parts = p.split('/').map((x) => (/[*?[]/.test(x)
       ? new RegExp(`^${x.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\[[^\]]*\]?/g, '.').replace(/\*+/g, '.*').replace(/\?/g, '.')}$`)
       : x));
-    return this.roots.some((r) => {
+    return [...this.roots, ...this.secrets].some((r) => {
       const root = r.split('/');
       return parts.length >= root.length && root.every((x, i) => (parts[i] instanceof RegExp ? parts[i].test(x) : parts[i] === x));
     });
@@ -115,6 +168,9 @@ export class Guard {
         if (/^[\w.-]/.test(tail)) continue; // "cortex-old"
         if (!this.#inside(this.#norm(r + tail), [...this.open, ...this.scripts])) return true;
       }
+    }
+    for (const s of this.secrets) {
+      for (let i = flat.indexOf(s); i !== -1; i = flat.indexOf(s, i + 1)) if (!/^[\w.-]/.test(flat.slice(i + s.length))) return true;
     }
     let at = cwd;
     let changing = false;
@@ -141,6 +197,7 @@ export class Guard {
       if (/^-|^https?:/.test(word)) continue;
       const full = this.path.resolve(at || this.home, word);
       const p = this.#norm(full);
+      if (this.isSecret(full)) return true;
       if (this.isProtected(full) && (writes || !this.#inside(p, this.scripts))) return true;
       if (/[*?[]/.test(word) && this.#wildcard(p)) return true;
       if (changing) at = full;
@@ -153,9 +210,20 @@ export class Guard {
   // Why this tool call is not allowed, or null. name: with or without mcp__cortex__.
   check(name, input = {}, cwd = this.home) {
     const blocked = 'Cortex\'s own program, settings, tests and permissions can\'t be changed or opened by Cortex, only by the user. Do not try another way; tell the user.';
+    const secret = 'This holds the user\'s saved keys or sign-in, which Cortex never opens. Do not try another way; tell the user.';
+    const wide = 'This folder also holds the user\'s saved keys and sign-in, which Cortex never opens. Search a folder further in, for example Documents or the project\'s folder.';
+    if (name === 'Read' && this.isSecret(String(input?.file_path || ''), cwd)) return secret;
+    if (name === 'Grep') {
+      if (this.isSecret(String(input?.path || ''), cwd)) return secret;
+      if (this.#holdsSecret(input?.path || '.', cwd)) return wide;
+    }
     if (READ_ONLY.has(name)) return null;
     if (FILE_TOOLS.has(name)) return this.isProtected(String(input?.file_path || input?.notebook_path || ''), cwd) ? blocked : null;
-    if (SHELLS.has(name)) return this.mentions(String(input?.command || ''), cwd) ? blocked : null;
+    if (SHELLS.has(name)) {
+      const command = String(input?.command || '');
+      if (this.mentions(command, cwd)) return blocked;
+      return this.#searches(command, cwd) ? wide : null;
+    }
     if (/^(?:mcp__cortex__)?(?:open|act)$/.test(name)) {
       const texts = input?.steps ? input.steps.map((s) => s.text) : [input?.target];
       return texts.some((t) => t && this.mentions(String(t), null)) ? blocked : null;
@@ -164,7 +232,7 @@ export class Guard {
     if (/^mcp__(?!cortex__)/.test(name)) {
       const strings = [];
       JSON.stringify(input, (_k, v) => { if (typeof v === 'string' && v.length < 1000 && !v.includes('\n')) strings.push(v); return v; });
-      return strings.some((s) => /[\\/]/.test(s) && this.isProtected(this.#expand(s.replace(/^file:\/{2,3}/, this.win ? '' : '/')), cwd)) ? blocked : null;
+      return strings.some((s) => /[\\/]/.test(s) && [this.#expand(s.replace(/^file:\/{2,3}/, this.win ? '' : '/'))].some((p) => this.isProtected(p, cwd) || this.isSecret(p, cwd))) ? blocked : null;
     }
     return null;
   }
