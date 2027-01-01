@@ -55,14 +55,15 @@ export async function transcribe(cfg, audioBuffer, mimeType = 'audio/webm') {
 // ---------- Text to speech ----------
 // Returns { data: Buffer, mime } or null when speech is off.
 
-export async function synthesize(cfg, text) {
+// wanted(): false once nobody waits for this sentence any more; then it isn't made.
+export async function synthesize(cfg, text, wanted = () => true) {
   const provider = cfg.tts.provider;
   // Nothing to say in "..." or "—": the Edge voice returns no audio for it, which looked like a failure.
   if (!text || provider === 'none' || !/[\p{L}\p{N}]/u.test(text)) return null;
   if (provider === 'elevenlabs') return elevenLabsTts(cfg, text);
   if (provider === 'openai') return openAiTts(cfg, text);
   if (provider === 'windows') return windowsTts(cfg, text);
-  return edgeOrWindows(cfg, text);
+  return edgeOrWindows(cfg, text, wanted);
 }
 
 // Edge first; when it fails (no internet, or the service drops the sentence) the offline Windows voices.
@@ -72,22 +73,24 @@ export async function synthesize(cfg, text) {
 export function withFallback(edge, windows, { restMs = 5 * 60 * 1000, now = Date.now } = {}) {
   const failed = {}; // language -> when Windows had to step in
   let queue = Promise.resolve();
-  const speak = async (cfg, text) => {
+  const speak = async (cfg, text, wanted) => {
+    if (!wanted()) return null; // you went on: the next answer doesn't wait for this one
     const lang = isHebrew(text) ? 'he' : 'en';
     if (failed[lang] !== undefined && now() - failed[lang] < restMs) return windows(cfg, text);
     try {
-      const audio = await edge(cfg, text, failed[lang] === undefined ? EDGE_TRIES : 1);
+      const audio = await edge(cfg, text, failed[lang] === undefined ? EDGE_TRIES : 1, wanted);
       delete failed[lang];
       return audio;
     } catch (err) {
+      if (!wanted()) return null;
       console.warn('[tts] Edge voices failed, using Windows voices:', err.message);
       const audio = await windows(cfg, text);
       failed[lang] = now();
       return audio;
     }
   };
-  return (cfg, text) => {
-    const job = queue.then(() => speak(cfg, text));
+  return (cfg, text, wanted = () => true) => {
+    const job = queue.then(() => speak(cfg, text, wanted));
     queue = job.catch(() => {});
     return job;
   };
@@ -102,14 +105,14 @@ let edgeVoice = '';
 // So try 3 times on a fresh connection, and give up on a stuck attempt.
 const EDGE_TRIES = 3;
 const edgeTimeoutMs = (text) => 15000 + 80 * text.length; // a 1200-letter sentence took 71 s
-async function edgeTts(cfg, text, tries) {
+async function edgeTts(cfg, text, tries, wanted) {
   for (let i = 1; ; i++) {
     try {
       return await withTimeout(edgeOnce(cfg, text), edgeTimeoutMs(text));
     } catch (err) {
       edgeClient?.close();
       edgeClient = null;
-      if (i >= tries) throw err;
+      if (i >= tries || !wanted()) throw err;
       await new Promise((r) => setTimeout(r, 400 * i));
     }
   }

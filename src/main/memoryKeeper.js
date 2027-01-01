@@ -2,7 +2,7 @@
 // conversation and saves what matters long-term. The brains can also save by themselves
 // (memory_save), but often forget to, and some models have no tools at all.
 //
-// Talks with a local model are reviewed by that same local model, so they stay on this PC.
+// Talks with a local model (in Ollama, or your own at an address on this PC) are reviewed by that same model, so they stay on this PC.
 // Talks with Claude or Gemini are reviewed by a small Claude model (cfg.memory.model).
 import fs from 'node:fs';
 

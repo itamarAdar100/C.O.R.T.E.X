@@ -14,7 +14,8 @@ const READ_ONLY = new Set(['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Tod
 const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const SHELLS = new Set(['Bash', 'PowerShell', 'Monitor']);
 // Claude Code takes permissions, hooks and tool rights from these, in a project or in the home folder.
-const CLAUDE_FILES = /\/\.claude\/(?:settings(?:\.[^/]*)?\.json|(?:skills|agents|commands|hooks|plugins)(?:\/|$))/;
+// .mcp.json names programs that Claude Code starts by itself when it works in that folder.
+const CLAUDE_FILES = /\/\.claude\/(?:settings(?:\.[^/]*)?\.json|(?:skills|agents|commands|hooks|plugins)(?:\/|$))|\/\.mcp\.json$/;
 const REMOVES = /(?:^|[\s;&|(])(?:rm|del|erase|rd|rmdir|ri|mv|move|ren|rename|remove-item|move-item|rename-item)(?=\s)/;
 // After these, a bare word that happens to be the program folder's name ("cortex") is only a word.
 const ONLY_WORDS = /^(?:echo|printf|write-output|write-host|grep|rg|findstr|select-string|npm|pip|winget|git)$/;
@@ -133,6 +134,12 @@ export class Guard {
     let s = text
       .replace(/%(\w+)%|\$\{(?:env:)?(\w+)\}|\$(?:env:)?(\w+)/gi, (all, a, b, c) => this.vars[(a || b || c).toLowerCase()] ?? all)
       .replace(/(^|[\s"'=;(,])~(?=[\\/]|[\s"';)]|$)/g, (_all, before) => before + this.home);
+    // PowerShell puts paths together: Join-Path $env:APPDATA cortex, also one inside another.
+    const part = `\\(?\\s*(?!join-path\\b)("[^"]*"|'[^']*'|[^\\s;|&()<>,"']+)\\s*\\)?`;
+    const join = new RegExp(`\\bjoin-path\\s+(?:-path\\s+)?${part}[\\s,]+(?:-childpath\\s+)?${part}|\\[(?:system\\.)?io\\.path\\]::combine\\(\\s*${part}\\s*,\\s*${part}`, 'i');
+    for (let i = 0; i < 20 && join.test(s); i++) {
+      s = s.replace(join, (_all, a, b, c, d) => `"${[a ?? c, b ?? d].map((x) => x.replace(/^["']|["']$/g, '')).join(this.path.sep)}"`);
+    }
     if (this.win) s = s.replace(/(^|[\s"'=;(,])\/(?:mnt\/)?([a-z])\/(?=\w)/gi, '$1$2:/');
     return s;
   }

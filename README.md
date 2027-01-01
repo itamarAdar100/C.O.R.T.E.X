@@ -38,13 +38,15 @@
 | Speech to text | **Local Whisper** on your PC, with a model trained on Hebrew for Hebrew (private, offline after a one-time ~3.2 GB download), or **Groq's free tier** if you add a free `GROQ_API_KEY` | `stt.provider: "openai"` or `"elevenlabs"` |
 | Text to speech | **Microsoft Edge neural voices** (Avri / Hila for Hebrew), with a fallback to the built-in Windows voices | `tts.provider: "openai"` or `"elevenlabs"` |
 
-Even if `ANTHROPIC_API_KEY` is set on your PC, Cortex ignores it by default, so it never bills an API account by accident.
+Even if `ANTHROPIC_API_KEY` is set on your PC, Cortex ignores it by default, so it never bills an API account by accident. The same goes for `ANTHROPIC_AUTH_TOKEN` and for Claude Code set up to bill Amazon, Google or Microsoft. To allow a paid key, set `claude.useApiKey` to `true`.
+
+Keys you saved in Cortex never reach the commands Claude runs. Keys you set in Windows itself do, as Windows gives those to every program.
 
 **Whose Claude account is used?** Always that of the person who runs Cortex. It uses the Claude Code sign-in of the computer it is on. This repository holds no account and no keys: whoever downloads it signs in with their own subscription and adds their own keys.
 
 ## Setup (Windows 11)
 
-1. **Install Node.js 20 or newer** from https://nodejs.org (LTS).
+1. **Install Node.js 22.12 or newer** from https://nodejs.org (LTS).
 2. **Install Claude Code and sign in once** with your Claude subscription. In PowerShell:
    ```powershell
    irm https://claude.ai/install.ps1 | iex
@@ -76,7 +78,7 @@ Even if `ANTHROPIC_API_KEY` is set on your PC, Cortex ignores it by default, so 
 | Hold to talk | Hold `Ctrl+Space`, speak, release. In Cortex's own window, `Space` alone works while the text box is empty. Change it with `hotkeys.hold`. |
 | Talk hands-free | Click the orb, or `Ctrl+Alt+C`. It stops listening when you stop talking. |
 | Quit | **Quit** button in the panel (`Ctrl+Alt+T`), say "quit Cortex" / "תסגור את עצמך", type `/quit`, or right-click the tray icon (often behind the **^** arrow) > **Quit Cortex**. |
-| Start | Double-click `Start Cortex.bat`. Tray menu > **Start with Windows** starts it at sign-in. |
+| Start | Double-click `Start Cortex.bat`. After an update that needs new parts, it installs them first. Tray menu > **Start with Windows** starts it at sign-in. |
 | Interrupt | Click the orb while it's thinking or talking. |
 | Text panel | Right-click the orb, or `Ctrl+Alt+T`. |
 | Hide / show | It hides by itself above the top of the screen when idle, and drops down when you talk to it. `Ctrl+Alt+H` or a click on the tray icon shows it. Set `ui.hideWhenIdle` to `false` to keep it visible. |
@@ -136,6 +138,8 @@ I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech
 | `src/main/improve.js` | Self-improvement: corrections, one tested change at a time, history and rollback, the signed data file |
 | `src/main/codeFix.js` | Level 4: writes a code change from a copy it can only read, and tests it there |
 | `src/main/guard.js` | What Cortex may never change by itself, checked before every tool call |
+| `src/main/approvalText.js` | What an approval card shows: the whole command, or the change to a file |
+| `src/main/files.js` | Saves files in one step, so a crash never leaves half of one |
 | `src/main/outbound.js` | Asks before an address that could carry something out is opened |
 | `src/main/chats.js` | Conversations: each project continues its own, saved in the project's folder |
 | `src/main/approvals.js` | What you allowed for a whole project ("Always in this project") |
@@ -177,6 +181,7 @@ Parts of the computer control come from NVIDIA's NOCA (Apache-2.0); see [THIRD_P
 ## Known limits (prototype)
 
 - Screen control works on the **primary monitor** only.
+- Cortex keeps a log of the sentences it heard, with how sure it was of the language, in `%APPDATA%\cortex\speech-log.jsonl`. It stays on your PC, holds at most 1 MB (the oldest go first), and you can delete it at any time.
 - The free Edge voices use an unofficial Microsoft endpoint. If it stops working, Cortex falls back to the built-in Windows voices. For Hebrew there, install the Hebrew speech pack (Settings > Time & language > Speech).
 - The two local speech models download once, on first start (about 1.6 GB each), and use about that much graphics memory each. Until the Hebrew one is ready, the general one handles Hebrew. On PCs without a decent GPU, use Groq or `whisper-small`.
 - **Claude Projects on claude.ai:** I couldn't find a public API for creating claude.ai Projects, so Cortex can't make one there automatically. Cortex projects are Claude Code projects instead: the same idea (instructions, memory, files), on your PC, for free.

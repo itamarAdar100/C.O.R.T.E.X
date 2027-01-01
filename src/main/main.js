@@ -18,8 +18,8 @@ import { ChatStore } from './chats.js';
 import { AgentTeam } from './agents.js';
 import { Connections } from './connections.js';
 import { Skills } from './skills.js';
-import { ModelBridge } from './modelBridge.js';
-import { MemoryKeeper } from './memoryKeeper.js';
+import { ModelBridge, onThisPc } from './modelBridge.js';
+import { MemoryKeeper, looksSecret } from './memoryKeeper.js';
 import { Improver } from './improve.js';
 import { CodeFixer } from './codeFix.js';
 import { VOICE_PROMPT } from './agent.js';
@@ -29,6 +29,8 @@ import { SettingsWindow, instructionsBlock, parseSettingsCommand } from './setti
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { transcribe, synthesize } from './voice.js';
 import { SentenceChunker } from './speechText.js';
+import { approvalText, describeSteps } from './approvalText.js';
+import { addToLog } from './files.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(__dirname, '..', '..');
@@ -63,8 +65,10 @@ let pouring = false; // the orb is falling into the top edge, gone, or coming ba
 let turn = 0; // increments on every new request / interruption, so stale audio is dropped
 let ttsChain = Promise.resolve();
 let chunker = new SentenceChunker();
-const pendingApprovals = new Map();
+const pendingApprovals = new Map(); // id -> { resolve, card: what the panel was told }
+let quitting = false;
 let approvalSeq = 0;
+const SPEECH_LOG_MAX = 1024 * 1024; // some thousands of sentences
 
 // ---------- Window ----------
 
@@ -97,7 +101,8 @@ function shapeWindow() {
 
 // The orb sits at the right of the window, below the panel or (near the top of the
 // screen) above it. Keep it fixed on screen when the panel opens and closes.
-function setPanel(open) {
+// focus: false when Cortex opens it by itself, so what you are typing elsewhere doesn't land in it.
+function setPanel(open, { focus = true } = {}) {
   if (!win || open === panelOpen) return;
   const b = visibleBounds();
   const o = orbBox();
@@ -118,14 +123,25 @@ function setPanel(open) {
     const now = win.getBounds();
     orbHome = { orb, winX: now.x, winY: now.y };
   }
-  win.webContents.send('panel:state', { open, below: panelBelow });
-  if (open) win.focus();
+  win.webContents.send('panel:state', { open, below: panelBelow, focus: open && focus });
+  if (open && focus) win.focus();
+}
+
+// A remembered place, moved onto a screen if the one it was on is gone or has become smaller.
+function onScreen(pos) {
+  const o = orbBox();
+  if (!Number.isFinite(pos?.x) || !Number.isFinite(pos?.y)) return null;
+  const wa = screen.getDisplayNearestPoint({ x: Math.round(pos.x + o / 2), y: Math.round(pos.y + o / 2) }).workArea;
+  return {
+    x: Math.round(Math.max(wa.x, Math.min(pos.x, wa.x + wa.width - o))),
+    y: Math.round(Math.max(wa.y, Math.min(pos.y, wa.y + wa.height - o))),
+  };
 }
 
 function createWindow() {
   const o = orbBox();
   const wa = screen.getPrimaryDisplay().workArea;
-  const pos = (cfg.ui.startAt === 'remember' && cfg.ui.position) || { x: Math.round(wa.x + (wa.width - o) / 2), y: wa.y + ORB_GAP };
+  const pos = (cfg.ui.startAt === 'remember' && onScreen(cfg.ui.position)) || { x: Math.round(wa.x + (wa.width - o) / 2), y: wa.y + ORB_GAP };
 
   win = new BrowserWindow({
     ...closedBounds(pos),
@@ -155,6 +171,12 @@ function createWindow() {
   win.once('ready-to-show', () => {
     win.showInactive();
     if (cfg.ui.showPanelOnStart) setPanel(true);
+  });
+  // Alt+F4 puts the panel away. Without this window Cortex would run on with nothing to see.
+  win.on('close', (e) => {
+    if (quitting) return;
+    e.preventDefault();
+    setPanel(false);
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
@@ -251,16 +273,15 @@ function interrupt() {
   resetSpeech();
   pilot?.stop();
   brains?.stopAll();
-  for (const [, p] of pendingApprovals) p.resolve('deny');
-  pendingApprovals.clear();
+  for (const id of [...pendingApprovals.keys()]) endApproval(id);
   send('tts:stop');
 }
 
 function queueSpeech(sentence) {
   if (!cfg.ui.speakReplies || !sentence) return;
   const myTurn = turn;
-  const audio = synthesize(cfg, sentence).catch((err) => {
-    send('agent:error', { message: err.message, soft: true });
+  const audio = synthesize(cfg, sentence, () => myTurn === turn).catch((err) => {
+    if (myTurn === turn) send('agent:error', { message: err.message, soft: true });
     return null;
   });
   ttsChain = ttsChain.then(async () => {
@@ -277,8 +298,13 @@ function queueSpeech(sentence) {
 function askApproval({ toolName, input, once, agent, outbound, leaves, folder }, signal) {
   const forProject = !once && !outbound && !leaves && !!folder && folder === projects.active?.dir && cfg.approvals.offers(folder, toolName, input);
   return new Promise((resolve) => {
+    if (signal?.aborted) return resolve('deny'); // stopped before it could ask
     const id = ++approvalSeq;
+    const card = { id, toolName, once: !!once, agent, outbound: !!outbound, leaves, input: approvalText(toolName, input) };
+    const project = forProject ? projects.active : null;
     pendingApprovals.set(id, {
+      card,
+      project,
       resolve: (answer) => {
         if (answer !== 'project') return resolve(answer);
         if (!forProject) return resolve('deny');
@@ -290,18 +316,31 @@ function askApproval({ toolName, input, once, agent, outbound, leaves, folder },
         resolve('allow');
       },
     });
-    signal?.addEventListener('abort', () => {
-      pendingApprovals.delete(id);
-      resolve('deny');
-    });
-    if (!panelOpen) setPanel(true);
-    send('approval:request', { id, toolName, once: !!once, agent, outbound: !!outbound, leaves, project: forProject ? projects.active.name : null, input: summarizeInput(toolName, input) });
+    signal?.addEventListener('abort', () => endApproval(id), { once: true });
+    if (!panelOpen) setPanel(true, { focus: false });
+    showCard(pendingApprovals.get(id));
   });
 }
 
+// "Always in this project" is left out while another project is open, as it would mean the wrong one.
+function showCard({ card, project }, again = false) {
+  const open = project && project.dir === projects.active?.dir;
+  send('approval:request', { ...card, project: open ? projects.active.name : null, again });
+}
+
+// What asked was stopped: the answer is no, and the card can't be used any more.
+function endApproval(id) {
+  const p = pendingApprovals.get(id);
+  if (!p) return;
+  pendingApprovals.delete(id);
+  p.resolve('deny');
+  send('approval:ended', { id });
+}
+
+// One line about a step, for the panel.
 function summarizeInput(toolName, input) {
   if (!input) return '';
-  if (toolName === 'Bash') return String(input.command || '');
+  if (toolName === 'Bash' || toolName === 'PowerShell') return String(input.command || '');
   if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(toolName)) return String(input.file_path || input.notebook_path || '');
   if (toolName === 'WebFetch') return String(input.url || ''); // all of it: the end is what could give something away
   if (toolName === 'mcp__cortex__open') return String(input.target || '');
@@ -311,10 +350,6 @@ function summarizeInput(toolName, input) {
   if (toolName === 'mcp__cortex__use_agent') return `${input.agent}: ${input.task}`;
   const s = JSON.stringify(input);
   return s.length > 400 ? `${s.slice(0, 400)}…` : s;
-}
-
-function describeSteps(steps) {
-  return steps.map((s) => (s.text || s.keys ? `${s.do} ${s.text || s.keys}` : s.do.replace('_', ' '))).join(', ');
 }
 
 function projectInfo() {
@@ -344,6 +379,7 @@ function openProject(p) {
 // Shows the current conversation in the panel. stopped: whatever Cortex was doing was interrupted for it.
 function showChat(stopped = false) {
   send('chat:show', { messages: chats.current().messages, stopped });
+  for (const p of pendingApprovals.values()) showCard(p, true); // still waiting for you
 }
 
 function saveBrain(id) {
@@ -352,6 +388,7 @@ function saveBrain(id) {
 
 function setBrain(id) {
   interrupt();
+  send('agent:done', { aborted: true });
   const m = brains.models.find((x) => x.id === id);
   if (m) {
     brains.active = m;
@@ -383,7 +420,9 @@ function onLive(e) {
 
 // A live model was asked, by voice, to hand over to another model.
 async function switchFromLive(query, lastUserText) {
+  const before = brains.active;
   const m = await brains.findModel(query);
+  if (brains.active !== before) return 'The user picked another model meanwhile.';
   if (!m) return `No model matches "${query}". Available: ${brains.models.map((x) => x.label).join(', ')}.`;
   if (m.id === brains.active.id) return `You are already ${m.label}.`;
   interrupt();
@@ -419,7 +458,11 @@ function registerIpc() {
   ipcMain.on('app:quit', () => app.quit());
   // One line per sentence heard: which language won and by how much. Kept on this PC only.
   ipcMain.on('stt:log', (_e, entry) => {
-    fs.appendFile(path.join(app.getPath('userData'), 'speech-log.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n', () => {});
+    try {
+      addToLog(path.join(app.getPath('userData'), 'speech-log.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...entry }), SPEECH_LOG_MAX);
+    } catch (err) {
+      console.warn('[stt] log not written:', err.message);
+    }
   });
 
   ipcMain.on('agent:send', async (_e, text) => {
@@ -502,6 +545,11 @@ function registerIpc() {
 
     // "remember that …" / "תזכור ש…": saved directly, so it works with every model.
     const fact = parseRemember(text);
+    if (fact && looksSecret(fact)) {
+      return reply(he
+        ? 'את זה לא שמרתי. זה נראה כמו סיסמה, קוד או מפתח, והזיכרון הוא קובץ טקסט רגיל. עדיף מנהל סיסמאות.'
+        : "I didn't save that. It looks like a password, code or key, and my memory is a plain text file. A password manager is the better place.");
+    }
     if (fact) {
       const said = splitEverywhere(fact);
       const scope = memory.save(said.fact, said.everywhere ? 'global' : 'project');
@@ -523,8 +571,8 @@ function registerIpc() {
         send('brain:changed', brains.info());
         return;
       }
-      const m = await brains.switchTo(cmd.query);
-      if (m && live()) {
+      const m = await brains.switchTo(cmd.query, live);
+      if (m) {
         saveBrain(m.id);
         const reply = he ? `עברתי ל-${m.label}.` : `Switched to ${m.label}.`;
         handlers.onText(reply);
@@ -559,7 +607,7 @@ function registerIpc() {
     }
     // The model that answers. You may switch to another one before it is done.
     const { active } = brains;
-    const local = active.type === 'ollama' ? active.id : null;
+    const local = onThisPc(active) ? active.id : null;
     const chat = chats.current();
     const project = projects.active;
     brains.current.send(text, {
@@ -785,6 +833,7 @@ app.whenReady().then(() => {
 app.on('second-instance', () => send('ui:toggleVisible', { show: true }));
 // Save what is still waiting before closing, but never hold up quitting for long.
 app.on('before-quit', (e) => {
+  quitting = true;
   improver?.stop();
   if (!keeper?.pending.length) return;
   e.preventDefault();

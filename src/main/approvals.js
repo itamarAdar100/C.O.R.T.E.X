@@ -5,6 +5,7 @@
 // It goes by folder, as the id inside a project can be edited.
 import fs from 'node:fs';
 import path from 'node:path';
+import { saveFile } from './files.js';
 
 const SHELLS = new Set(['Bash', 'PowerShell', 'Monitor']);
 // A command that could send something out is asked about each time. Only the usual ways are recognised: a script can hide it.
@@ -38,8 +39,7 @@ export class ProjectApprovals {
   #save() {
     const all = Object.fromEntries([...this.tools].filter(([, tools]) => tools.size).map(([folder, tools]) => [folder, [...tools]]));
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(`${this.file}.tmp`, this.lock.seal(JSON.stringify(all)));
-    fs.renameSync(`${this.file}.tmp`, this.file);
+    saveFile(this.file, this.lock.seal(JSON.stringify(all)));
   }
 
   // May the card offer it? folder: of the project that asks; none without a project.

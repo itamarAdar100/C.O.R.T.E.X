@@ -36,6 +36,12 @@ export function checkAddress(text) {
   return { url: `${url.origin}${url.pathname}`.replace(/\/+$/, '').replace(/\/chat\/completions$/, ''), here };
 }
 
+// Does this model run on this PC? What you tell it then stays here.
+export function onThisPc(m) {
+  if (m.type === 'ollama') return true;
+  try { return m.type === 'custom' && !!m.url && checkAddress(m.url).here; } catch { return false; }
+}
+
 const CLOUD_CONTEXT = 128000; // Claude Code would assume far more for a model it doesn't know
 const textOf = (c) => (typeof c === 'string' ? c : (c || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n'));
 const guessTokens = (x) => Math.ceil(JSON.stringify(x).length / 4);
@@ -309,8 +315,21 @@ export class ModelBridge {
     return key ? String(text).replaceAll(key, '***') : String(text);
   }
 
-  // Sends one request to the model's service. Throws ServiceError when it says no.
-  async #ask(route, body, signal) {
+  // One question without tools to a model of your own, answered with JSON that fits the schema, or null. Same as CortexAgent.askJson.
+  async askJson(m, { system, prompt, schema, signal }) {
+    let text = '';
+    try {
+      const extra = { response_format: { type: 'json_schema', json_schema: { name: 'answer', schema } } };
+      for await (const part of await this.#ask({ model: m, calls: new Map() }, { system, messages: [{ role: 'user', content: prompt }] }, signal, extra)) text += part.text || '';
+      return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+    } catch (err) {
+      if (err instanceof SyntaxError || err.status === 400 || err.status === 422) return null; // it can't answer like this
+      throw err;
+    }
+  }
+
+  // Sends one request to the model's service. Throws ServiceError when it says no. extra: more for OpenAI's API.
+  async #ask(route, body, signal, extra = {}) {
     const m = route.model;
     const key = this.cfg.keys[m.id];
     const chat = toOpenAI(body, route);
@@ -323,7 +342,7 @@ export class ModelBridge {
       url = `${m.url || SERVICES[m.service].url}/chat/completions`;
       // Mistral reports usage by itself; an unknown service may not know this option.
       const usage = m.service && m.service !== 'mistral' ? { stream_options: { include_usage: true } } : {};
-      payload = { model: m.model, stream: true, ...usage, ...chat };
+      payload = { model: m.model, stream: true, ...usage, ...chat, ...extra };
     }
     const res = await this.#fetch(m, url, {
       method: 'POST', signal, headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) }, body: JSON.stringify(payload),
@@ -381,10 +400,6 @@ export class ModelBridge {
   async #serve(req, res) {
     const abort = new AbortController();
     res.on('close', () => abort.abort());
-    const url = new URL(req.url, 'http://localhost');
-    const [, password, id = '', ...rest] = url.pathname.split('/');
-    const route = this.routes.get(decodeURIComponent(id));
-    const what = rest.join('/');
     const fail = (status, message) => {
       // Claude Code would answer a refused key with "sign in to Claude".
       const code = [401, 403].includes(status) ? 400 : status;
@@ -392,6 +407,20 @@ export class ModelBridge {
       const type = code === 429 ? 'rate_limit_error' : code >= 500 ? 'api_error' : 'invalid_request_error';
       res.end(JSON.stringify({ type: 'error', error: { type, message } }));
     };
+    let url;
+    let password;
+    let what;
+    let route;
+    try {
+      let id;
+      let rest;
+      url = new URL(req.url, 'http://localhost');
+      [, password, id = '', ...rest] = url.pathname.split('/');
+      route = this.routes.get(decodeURIComponent(id));
+      what = rest.join('/');
+    } catch {
+      return fail(400, 'Not an address of this server.');
+    }
     let ping;
     try {
       if (password !== this.password) return fail(401, 'Wrong password.');

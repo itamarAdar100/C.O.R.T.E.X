@@ -6,6 +6,8 @@
 // changes if you ask for it.
 import fs from 'node:fs';
 import path from 'node:path';
+import { saveFile } from './files.js';
+import { looksSecret } from './memoryKeeper.js';
 import { z } from 'zod';
 import { tool } from '@anthropic-ai/claude-agent-sdk';
 
@@ -72,7 +74,7 @@ export class MemoryStore {
     const i = lines.indexOf(`- ${oldLine}`);
     if (i !== -1) {
       lines.splice(i, 1);
-      fs.writeFileSync(f, lines.join('\n'));
+      saveFile(f, lines.join('\n'));
     }
     return this.add(fact, scope, project, i !== -1 ? oldLine : null) || i !== -1;
   }
@@ -84,7 +86,7 @@ export class MemoryStore {
     const i = lines.indexOf(`- ${now}`);
     if (i === -1) return false;
     lines.splice(i, 1, ...(line === null ? [] : [`- ${line}`]));
-    fs.writeFileSync(f, lines.join('\n'));
+    saveFile(f, lines.join('\n'));
     this.forgets++;
     return true;
   }
@@ -97,33 +99,32 @@ export class MemoryStore {
     const i = lines.indexOf(`- ${line}`);
     if (i === -1) return false;
     lines.splice(i, 1);
-    fs.writeFileSync(f, lines.join('\n'));
+    saveFile(f, lines.join('\n'));
     this.forgets++;
     this.onForget?.([line]);
     return true;
   }
 
+  // Deletes what contains this text; the date in front of a fact doesn't count. When that is more than one fact
+  // and `all` isn't set, nothing is deleted. Returns { removed, found }: the lines that are gone, and those that fit.
   // In a project, its own memory comes first; the global one is touched only if nothing matched there.
-  forget(text) {
-    let removed = 0;
-    const gone = [];
-    const needle = text.toLowerCase().trim();
-    if (!needle) return 0;
+  forget(text, { all = false } = {}) {
+    const needle = bare(text.trim());
+    if (!needle) return { removed: [], found: [] };
     for (const scope of ['project', 'global']) {
-      if (removed) break;
+      const lines = this.read(scope);
+      const exact = lines.filter((l) => l === text.trim() || bare(l) === needle);
+      const found = exact.length ? exact : lines.filter((l) => bare(l).includes(needle));
+      if (!found.length) continue;
+      if (found.length > 1 && !all && !exact.length) return { removed: [], found };
       const f = this.file(scope);
-      if (!f || !fs.existsSync(f)) continue;
-      const lines = fs.readFileSync(f, 'utf8').split(/\r?\n/);
-      const kept = lines.filter((l) => !(l.startsWith('- ') && l.toLowerCase().includes(needle)));
-      removed += lines.length - kept.length;
-      gone.push(...lines.filter((l) => !kept.includes(l)).map((l) => l.slice(2)));
-      fs.writeFileSync(f, kept.join('\n'));
-    }
-    if (removed) {
+      const gone = new Set(found.map((l) => `- ${l}`));
+      saveFile(f, fs.readFileSync(f, 'utf8').split(/\r?\n/).filter((l) => !gone.has(l)).join('\n'));
       this.forgets++;
-      this.onForget?.(gone);
+      this.onForget?.(found);
+      return { removed: found, found };
     }
-    return removed;
+    return { removed: [], found: [] };
   }
 
   search(query) {
@@ -169,13 +170,22 @@ export function memoryTools(memory) {
       'personal details they share, decisions, names, how they like things done. While a project is open, it is saved in ' +
       'that project\'s own memory. Save without asking when the user says "remember" or shares something clearly lasting.',
       { fact: z.string().describe('One short, self-contained fact, in the user\'s language'), everywhere: z.boolean().optional().describe('true only if the user explicitly asked to remember it outside this project too') },
-      async ({ fact, everywhere }) => ok(`Saved to ${memory.save(fact, everywhere ? 'global' : 'project') === 'project' ? 'this project\'s' : 'general'} memory.`)),
+      async ({ fact, everywhere }) => ok(looksSecret(fact)
+        ? 'Not saved: this looks like a password, code or key, and memory is a plain text file. Tell the user.'
+        : `Saved to ${memory.save(fact, everywhere ? 'global' : 'project') === 'project' ? 'this project\'s' : 'general'} memory.`)),
     tool('memory_search', 'Searches long-term memory (global and current project).', { query: z.string() },
       async ({ query }) => {
         const hits = memory.search(query);
         return ok(hits.length ? hits.map((h) => `(${h.scope}) ${h.line}`).join('\n') : 'Nothing found in memory.');
       }),
-    tool('memory_forget', 'Deletes memories that contain the given text (when the user asks you to forget something).', { text: z.string() },
-      async ({ text }) => ok(`Removed ${memory.forget(text)} memory line(s).`)),
+    tool('memory_forget', 'Deletes the memory that contains the given text (when the user asks you to forget something). If several do, it lists them and deletes nothing.',
+      { text: z.string(), all: z.boolean().optional().describe('true only if the user wants every memory with this text deleted') },
+      async ({ text, all }) => {
+        const { removed, found } = memory.forget(text, { all });
+        if (removed.length) return ok(`Deleted:\n${removed.join('\n')}`);
+        if (!found.length) return ok('Nothing in memory contains this text. Nothing was deleted.');
+        return ok(`Nothing was deleted: ${found.length} memories contain this text. Call this again with the whole line of the one the user means, ` +
+          `or ask them. Use all only if they want every one of these deleted:\n${found.join('\n')}`);
+      }),
   ];
 }

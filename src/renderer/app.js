@@ -226,7 +226,7 @@ api.onImproveNote(({ kind, text }) => {
 
 api.onDone(({ aborted }) => {
   finishReply();
-  if (aborted || live.engaged) return;
+  if (live.engaged || (aborted && state !== 'thinking' && state !== 'speaking')) return; // stopped: you may be talking already
   if (!playing && !audioQueue.length) setState('idle');
 });
 
@@ -253,6 +253,7 @@ function showChat({ messages, stopped }) {
 api.onChat(showChat);
 
 api.onReset(() => {
+  finishReply();
   live.reset();
   ui.messages.innerHTML = '';
   setState('idle');
@@ -265,7 +266,8 @@ const APPROVAL_TITLE = {
   mcp__cortex__act: '<b>Go ahead</b> with this step?',
 };
 
-api.onApproval(({ id, toolName, input, once, agent, outbound, leaves, project }) => {
+api.onApproval(({ id, toolName, input, once, agent, outbound, leaves, project, again }) => {
+  document.getElementById(`approval-${id}`)?.remove(); // shown again after another conversation was opened
   const label = toolName.replace(/^mcp__cortex__/, 'Screen control: ').replace(/^mcp__([^_]+)__/, '$1: ');
   const el = addEl('approval', `
     <div class="ask">${leaves ? `Send this to <b>${escapeHtml(leaves)}</b>? The model you talk to runs on this PC, but this agent runs online, so what it is told leaves the PC.` : outbound ? `Let ${escapeHtml(agent || 'Cortex')} <b>open this address</b>? It wrote the address itself after reading something from outside. Check that nothing private is in it.` : APPROVAL_TITLE[toolName] || `${escapeHtml(agent || 'Cortex')} wants to use <b>${escapeHtml(label)}</b>`}</div>
@@ -276,15 +278,27 @@ api.onApproval(({ id, toolName, input, once, agent, outbound, leaves, project })
       ${project ? `<button data-a="project" title="${escapeHtml(project)}">Always in this project</button>` : ''}
       <button class="no" data-a="deny">Deny</button>
     </div>`, 'ltr');
+  el.id = `approval-${id}`;
+  const what = el.querySelector('.what');
+  if (what.scrollHeight > what.clientHeight + 2) what.insertAdjacentHTML('afterend', '<div class="more">There is more: scroll to see all of it.</div>');
+  scrollDown();
   el.querySelectorAll('button').forEach((b) =>
     b.addEventListener('click', () => {
       api.answerApproval(id, b.dataset.a);
-      el.classList.add('done');
-      el.insertAdjacentHTML('beforeend', `<div class="verdict">${b.dataset.a === 'deny' ? 'Denied' : 'Allowed'}</div>`);
+      closeApproval(el, b.dataset.a === 'deny' ? 'Denied' : 'Allowed');
     }),
   );
-  chime();
+  if (!again) chime();
 });
+
+function closeApproval(el, verdict) {
+  if (!el || el.classList.contains('done')) return;
+  el.classList.add('done');
+  el.insertAdjacentHTML('beforeend', `<div class="verdict">${verdict}</div>`);
+}
+
+// What asked was stopped: an answer would do nothing any more.
+api.onApprovalEnded(({ id }) => closeApproval(document.getElementById(`approval-${id}`), 'Stopped'));
 
 // ---------- Audio output ----------
 
@@ -590,13 +604,13 @@ window.addEventListener('keyup', (e) => e.code === 'Space' && spaceUp());
 window.addEventListener('blur', spaceUp);
 
 api.onTalkHotkey(() => onOrbClick());
-api.onPanelState(({ open, below }) => {
+api.onPanelState(({ open, below, focus }) => {
   panelIsOpen = open;
   if (open) untuck();
   else if (state === 'idle') tuckSoon();
   document.body.classList.toggle('below', open && below);
   ui.panel.classList.toggle('hidden', !open);
-  if (open) setTimeout(() => ui.input.focus(), 50);
+  if (focus) setTimeout(() => ui.input.focus(), 50);
 });
 
 // ---------- Panel controls ----------

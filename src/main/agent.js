@@ -40,7 +40,11 @@ export function claudeEnv(cfg) {
   env.MCP_TOOL_TIMEOUT = '3600000'; // a job on the screen, or waiting for your OK, can take longer than the usual minute
   // Your saved keys are for Cortex, not for the commands and connected services that Claude starts.
   for (const name of cfg.ownEnv || []) if (name !== 'ANTHROPIC_API_KEY') delete env[name];
-  if (!cfg.claude.useApiKey) delete env.ANTHROPIC_API_KEY;
+  if (!cfg.claude.useApiKey) {
+    // Every way in Windows' own settings to bill something else than the subscription.
+    if (env.ANTHROPIC_AUTH_TOKEN) delete env.ANTHROPIC_BASE_URL; // they belong together: your Claude sign-in must not go to that address
+    for (const name of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY']) delete env[name];
+  }
   for (const name of Object.keys(env)) if (/^(?:CUSTOM|CORTEX_MCP)_\w+_API_KEY$/i.test(name)) delete env[name]; // only modelBridge.js and the connections themselves need these
   return env;
 }

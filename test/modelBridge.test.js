@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ModelBridge, checkAddress, detectService, toOllama, toOpenAI } from '../src/main/modelBridge.js';
+import http from 'node:http';
+import { ModelBridge, checkAddress, detectService, onThisPc, toOllama, toOpenAI } from '../src/main/modelBridge.js';
 import { claudeEnv } from '../src/main/agent.js';
 
 const KEY = 'test-key-not-real-0123456789';
@@ -96,4 +97,38 @@ test('an agent can not see the keys of your models', () => {
   process.env.CUSTOM_ABC_API_KEY = KEY;
   assert.ok(!JSON.stringify(claudeEnv({ claude: {} })).includes(KEY));
   delete process.env.CUSTOM_ABC_API_KEY;
+});
+
+test('a malformed address is answered, not left waiting', async () => {
+  const { bridge, ask } = setup([]);
+  await ask({ messages: [] }, 'wrong');
+  const { port } = (await bridge.server).address();
+  for (const at of ['/x/%E0%A4%A/v1/messages', '//']) {
+    const status = await new Promise((resolve, reject) => http.get({ port, host: '127.0.0.1', path: at, timeout: 3000 }, (r) => resolve(r.statusCode)).on('error', reject).on('timeout', () => reject(new Error('no answer'))));
+    assert.ok(status >= 400, `${at} ${status}`);
+  }
+});
+
+test('a model on this PC can look after the memory', async () => {
+  const here = { id: 'custom_x', type: 'custom', model: 'some-model', url: 'http://localhost:1234/v1' };
+  const { bridge, sent } = setup([sse(delta({ content: '```json\n{"memories":' }), delta({ content: '[]}\n```' }, 'stop')), new Response('no', { status: 400 })]);
+  const ask = { system: 's', prompt: 'p', schema: { type: 'object' } };
+  assert.deepEqual(await bridge.askJson(here, ask), { memories: [] });
+  assert.match(sent[0].url, /^http:\/\/localhost:1234\//);
+  assert.equal(sent[0].body.response_format.type, 'json_schema');
+  assert.equal(await bridge.askJson(here, ask), null);
+  assert.deepEqual([onThisPc(here), onThisPc({ ...here, url: 'https://api.example.com/v1' }), onThisPc({ type: 'ollama' }), onThisPc({ type: 'claude' })], [true, false, true, false]);
+});
+
+test('nothing set in Windows makes Claude bill something else than the subscription', () => {
+  const names = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK'];
+  const before = Object.fromEntries(names.map((n) => [n, process.env[n]]));
+  try {
+    for (const n of names) process.env[n] = 'x';
+    const off = claudeEnv({ claude: { useApiKey: false } });
+    const on = claudeEnv({ claude: { useApiKey: true } });
+    for (const n of names) assert.deepEqual([off[n], on[n]], [undefined, 'x'], n);
+  } finally {
+    for (const n of names) if (before[n] === undefined) delete process.env[n]; else process.env[n] = before[n];
+  }
 });

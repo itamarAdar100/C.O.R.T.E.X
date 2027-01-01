@@ -32,7 +32,7 @@ export class LiveVoice {
     if (this.mic) return;
     this.stopAudio();
     const seq = ++this.micSeq;
-    const mic = { stream: null, ctx: null };
+    const mic = { stream: null, ctx: null, sent: 0 };
     this.mic = mic;
     this.awaiting = false;
     this.#render();
@@ -50,6 +50,7 @@ export class LiveVoice {
       node.port.onmessage = ({ data }) => {
         if (this.mic !== mic) return;
         this.api.liveAudio(new Uint8Array(data.pcm));
+        mic.sent += data.pcm.byteLength;
         if (!this.sources.size) this.view.setLevel(Math.min(1, data.rms * 9));
       };
       mic.ctx.createMediaStreamSource(mic.stream).connect(node);
@@ -65,8 +66,10 @@ export class LiveVoice {
   // Closes the microphone and lets Gemini answer (push-to-talk released).
   release() {
     if (!this.mic) return;
+    // A quick tap: no answer comes to a sound that short (16-bit at 16 kHz), or to a microphone that never opened.
+    const heard = this.mic.sent >= 16000 * 2 * 0.3;
     this.#closeMic();
-    this.awaiting = true;
+    this.awaiting = heard;
     this.api.liveMicOff();
     this.#render();
   }
@@ -112,6 +115,9 @@ export class LiveVoice {
   }
 
   #render() {
+    // Gemini says nothing at all to silence or noise.
+    if (!this.awaiting || this.working) { clearTimeout(this.giveUp); this.giveUp = null; }
+    else this.giveUp ||= setTimeout(() => { this.giveUp = null; this.awaiting = false; this.#render(); }, 20000);
     const s = this.sources.size ? 'speaking'
       : this.status === 'connecting' || this.awaiting || (this.working && !this.mic) ? 'thinking'
         : this.mic ? 'listening' : 'idle';

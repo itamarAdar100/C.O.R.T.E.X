@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import dotenv from 'dotenv';
+import { readJson, saveFile } from './files.js';
 import { Guard } from './guard.js';
 import { Outbound } from './outbound.js';
 
@@ -201,7 +202,7 @@ export function loadConfig({ userDataDir, appDir, documentsDir }) {
   let fileCfg = {};
   if (fs.existsSync(configPath)) {
     try {
-      fileCfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      fileCfg = readJson(configPath);
     } catch (err) {
       console.error(`[config] ${configPath} is not valid JSON, using defaults:`, err.message);
     }
@@ -243,7 +244,7 @@ export const permissionsOf = (cfg) => Object.fromEntries(PERMISSIONS.map(([a, b]
 // The same, as config.json has them now.
 export function permissionsOnDisk(cfg) {
   let file = {};
-  try { file = JSON.parse(fs.readFileSync(cfg.configPath, 'utf8')); } catch { /* none, or a typo: the defaults count */ }
+  try { file = readJson(cfg.configPath); } catch { /* none, or a typo: the defaults count */ }
   return permissionsOf(deepMerge(DEFAULTS, file));
 }
 
@@ -282,14 +283,14 @@ function updateFile(cfg, change) {
   let fileCfg = {};
   if (fs.existsSync(cfg.configPath)) {
     try {
-      fileCfg = JSON.parse(fs.readFileSync(cfg.configPath, 'utf8'));
+      fileCfg = readJson(cfg.configPath);
     } catch {
       fs.copyFileSync(cfg.configPath, `${cfg.configPath}.broken`); // a typo in a hand-edited file: don't lose the rest of it
     }
   }
   change(fileCfg);
   fs.mkdirSync(path.dirname(cfg.configPath), { recursive: true });
-  fs.writeFileSync(cfg.configPath, JSON.stringify(fileCfg, null, 2));
+  saveFile(cfg.configPath, JSON.stringify(fileCfg, null, 2));
 }
 
 export function saveSection(cfg, section, patch) {
@@ -311,7 +312,7 @@ export function saveKey(cfg, name, value) {
   const kept = old.filter((l) => !new RegExp(`^\\s*(?:export\\s+)?${name}_API_KEY\\s*=`, 'i').test(l));
   while (kept.length && !kept.at(-1).trim()) kept.pop();
   fs.mkdirSync(path.dirname(cfg.envPath), { recursive: true });
-  fs.writeFileSync(cfg.envPath, [...kept, ...(value === null ? [] : [line]), ''].join('\n'), { mode: 0o600 });
+  saveFile(cfg.envPath, [...kept, ...(value === null ? [] : [line]), ''].join('\n'), { mode: 0o600 });
   if (value === null) delete cfg.keys[name];
   else cfg.keys[name] = value;
   resolveStt(cfg);

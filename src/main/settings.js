@@ -327,8 +327,10 @@ export class SettingsWindow {
     openChat: (id, chat) => {
       const { projects, chats, interrupt, openProject, showChat } = this.app;
       const p = this.#project(id);
+      const other = chats.current(p).id !== chat;
       chats.open(p, chat);
       interrupt();
+      if (other) this.app.pilot.newConversation(); // "Always this chat" was for the other one
       if (projects.active?.id !== id) openProject(p);
       showChat(true);
     },
@@ -338,7 +340,9 @@ export class SettingsWindow {
       const shown = projects.active?.id === id && chats.current(p).id === chat;
       if (shown) interrupt();
       chats.remove(p, chat);
-      if (shown) showChat(true);
+      if (!shown) return;
+      this.app.pilot.newConversation();
+      showChat(true);
     },
     writeProject: (id, text) => this.app.projects.writeInstructions(this.#project(id), String(text)),
     openProject: (id) => {
