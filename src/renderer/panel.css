@@ -169,7 +169,7 @@ button.ctx-icon { cursor: pointer; }
 .approval { align-self: stretch; padding: 12px; font-size: 13.5px; background: var(--p-raised); border: 1px solid rgba(240, 189, 98, 0.45); border-radius: 10px; }
 .approval .ask b { color: var(--p-warn); font-weight: 600; }
 .approval .what { max-height: 120px; margin: 8px 0 12px; padding: 8px 10px; overflow: auto; font-family: var(--p-mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; direction: ltr; background: #04070d; border-radius: 6px; }
-.approval .row { display: flex; gap: 8px; }
+.approval .row { display: flex; flex-wrap: wrap; gap: 8px; }
 .approval button { flex: 1 1 auto; height: 32px; padding: 0 10px; font-size: 13px; white-space: nowrap; cursor: pointer; background: transparent; border: 1px solid var(--p-line-strong); border-radius: 7px; }
 .approval button:hover { background: rgba(140, 180, 235, 0.11); }
 .approval button.yes { color: #04121f; font-weight: 600; background: var(--p-accent); border-color: transparent; }

@@ -305,12 +305,14 @@ export class SettingsWindow {
         instructions: projects.readInstructions(p),
         memory: memory.read('project', p),
         files: projects.files(p),
+        approvals: this.app.cfg.approvals.list(p.dir),
         chats: chats.list(p).map(({ id: chat, title, updated }) => ({ id: chat, title, updated })),
         chat: projects.active?.id === id ? chats.current(p).id : null,
       };
     },
     addProjectMemory: (id, fact) => { this.app.memory.add(String(fact), 'project', this.#project(id)); },
     removeProjectMemory: (id, line) => { this.app.memory.remove(line, 'project', this.#project(id)); },
+    removeApproval: (id, tool) => { this.app.cfg.approvals.remove(this.#project(id).dir, tool); },
     addFiles: async (id) => {
       const p = this.#project(id);
       const r = await this.app.electron.dialog.showOpenDialog(this.win, { title: `Add files to ${p.name}`, properties: ['openFile', 'multiSelections'] });
@@ -355,6 +357,7 @@ export class SettingsWindow {
       }
       await electron.shell.trashItem(p.dir);
       chats.forget(p);
+      this.app.cfg.approvals.forget(p.dir);
     },
 
     createAgent: (fields) => this.app.team.save(null, fields),
@@ -367,7 +370,10 @@ export class SettingsWindow {
     checkConnections: (name) => { this.app.connections.check(name && [name]); }, // goes on by itself; the page hears how it went
     signIn: (name) => { this.app.connections.signIn(name); },
     connection: (name, on) => { this.app.connections.setOn(name, !!on); },
-    removeConnection: (name) => { this.app.connections.remove(name).catch(() => {}); },
+    removeConnection: (name) => {
+      this.app.connections.remove(name).catch(() => {});
+      this.app.cfg.approvals.forgetConnection(name);
+    },
 
     // Skills. The three that add answer { added: [ids] }, or { choose } when there are several to pick from.
     createSkill: (fields) => this.app.skills.save(null, fields),

@@ -77,7 +77,9 @@ export const isScreenCommand = (text) => DIRECT.some((re) => re.test(text.trim()
 
 export class ControlAgent {
   // control: ScreenControl. askApproval: same as for the other agents. onStep({name, input}): shown in the panel.
-  constructor(cfg, { control, askApproval, onStep }) {
+  // projectDir(): the folder of the open project, if there is one.
+  constructor(cfg, { control, askApproval, onStep, projectDir = () => null }) {
+    this.projectDir = projectDir;
     this.cfg = cfg;
     this.control = control;
     this.askApproval = askApproval;
@@ -214,8 +216,10 @@ export class ControlAgent {
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
       if (signal?.aborted) return 'Stopped by the user.';
-      if (this.#asks && this.cfg.control.approval === 'task' && !this.allowed) {
-        const answer = await this.askApproval({ toolName: 'mcp__cortex__control_computer', input: { task } }, asked.signal);
+      const folder = this.projectDir();
+      const tool = 'mcp__cortex__control_computer';
+      if (this.#asks && this.cfg.control.approval === 'task' && !this.allowed && !this.cfg.approvals?.allows(folder, tool)) {
+        const answer = await this.askApproval({ toolName: tool, input: { task }, folder }, asked.signal);
         if (answer === 'always') this.allowed = true;
         if (answer !== 'allow' && answer !== 'always') return 'The user declined this action.';
       }

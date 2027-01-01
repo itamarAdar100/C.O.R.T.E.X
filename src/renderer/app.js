@@ -264,7 +264,7 @@ const APPROVAL_TITLE = {
   mcp__cortex__act: '<b>Go ahead</b> with this step?',
 };
 
-api.onApproval(({ id, toolName, input, once, agent, outbound }) => {
+api.onApproval(({ id, toolName, input, once, agent, outbound, project }) => {
   const label = toolName.replace(/^mcp__cortex__/, 'Screen control: ').replace(/^mcp__([^_]+)__/, '$1: ');
   const el = addEl('approval', `
     <div class="ask">${outbound ? `Let ${escapeHtml(agent || 'Cortex')} <b>open this address</b>? It wrote the address itself after reading something from outside. Check that nothing private is in it.` : APPROVAL_TITLE[toolName] || `${escapeHtml(agent || 'Cortex')} wants to use <b>${escapeHtml(label)}</b>`}</div>
@@ -272,6 +272,7 @@ api.onApproval(({ id, toolName, input, once, agent, outbound }) => {
     <div class="row">
       <button class="yes" data-a="allow">Allow</button>
       ${once ? '' : `<button data-a="always">${outbound ? 'Always this site' : 'Always this chat'}</button>`}
+      ${project ? `<button data-a="project" title="${escapeHtml(project)}">Always in this project</button>` : ''}
       <button class="no" data-a="deny">Deny</button>
     </div>`, 'ltr');
   el.querySelectorAll('button').forEach((b) =>

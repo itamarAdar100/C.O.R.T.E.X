@@ -82,8 +82,9 @@ export class LocalAgent {
     if (blocked) return { text: blocked };
     const c = this.cfg.claude;
     const outbound = c.approvalMode !== 'auto' && !!this.cfg.outbound?.asks(fullName, args, chat.sites);
-    if (outbound || !(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || ASKS_ITSELF.has(fullName) || chat.allow.has(fullName))) {
-      const answer = await this.askApproval({ toolName: fullName, input: args, outbound }, signal);
+    if (outbound || !(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || ASKS_ITSELF.has(fullName) || chat.allow.has(fullName)
+      || this.cfg.approvals?.allows(chat.project?.dir, fullName, args))) {
+      const answer = await this.askApproval({ toolName: fullName, input: args, outbound, folder: chat.project?.dir }, signal);
       if (answer === 'always') (outbound ? chat.sites.add(Outbound.site(fullName, args)) : chat.allow.add(fullName));
       if (answer !== 'allow' && answer !== 'always') return { text: 'The user declined this action.' };
     }
