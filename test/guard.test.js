@@ -7,7 +7,7 @@ import { Guard, guardHooks } from '../src/main/guard.js';
 
 const home = 'C:\\Users\\Dana';
 const win = new Guard({
-  appDir: `${home}\\cortex`, dataDir: `${home}\\AppData\\Roaming\\cortex`, home, env: {}, platform: 'win32',
+  appDir: `${home}\\cortex`, dataDir: `${home}\\AppData\\Roaming\\cortex`, home, env: {}, platform: 'win32', exists: () => true,
 });
 const sh = (command, cwd = home) => win.check('Bash', { command }, cwd);
 
@@ -98,11 +98,16 @@ test('saved keys and the Claude sign-in can not be read or searched, other files
 
   for (const c of [
     'grep -rn KEY .', 'grep -rnE "a|b" ~', 'grep KEY -r', 'cd ~ && grep -R KEY', 'grep -r KEY *', 'rg --hidden KEY', 'rg -uu KEY ~', 'findstr /s KEY *.*',
-    'Get-ChildItem -Recurse | Select-String KEY', 'gci $env:APPDATA -Recurse | sls KEY', 'find . -name "*.env" -exec cat {} +', 'bash -c "grep -r KEY ~"',
+    'Get-ChildItem -Recurse | Select-String KEY', 'gci $env:APPDATA -Recurse | sls KEY', 'find . -name "*.env" -exec cat {} +', 'bash -c "grep -r KEY ~"', 'git grep --no-index KEY', 'git -C ~ grep --no-index KEY', 'dir -s | sls KEY',
     'cat ~/.claude/.credentials.json', 'cat ~/.claude/.cred*', 'type %USERPROFILE%\\.claude\\.credentials.json',
   ]) assert.ok(sh(c), c);
   for (const c of [
-    'grep -rn KEY Documents', 'grep KEY notes.txt', 'rg KEY', 'find . -name "*.pdf"', 'Get-ChildItem -Recurse -Filter *.pdf', 'gci Documents -Recurse | sls KEY', 'ls -la ~',
+    'grep -rn KEY Documents', 'git grep KEY', 'dir Documents -s | sls KEY', 'grep KEY notes.txt', 'rg KEY', 'find . -name "*.pdf"', 'Get-ChildItem -Recurse -Filter *.pdf', 'gci Documents -Recurse | sls KEY', 'ls -la ~',
   ]) assert.equal(sh(c), null, c);
   assert.equal(sh('grep -rn KEY .', 'D:\\work'), null);
+});
+
+test('a folder without saved keys in it can be searched', () => {
+  const g = new Guard({ appDir: `${home}\\cortex`, dataDir: `${home}\\AppData\\Roaming\\cortex`, home, env: {}, platform: 'win32', exists: () => false });
+  assert.equal(g.check('Grep', { pattern: 'KEY', path: home }), null);
 });

@@ -26,10 +26,11 @@ const LISTS = /^(?:find|get-childitem|gci|ls|dir)$/;
 const CHANGES_FOLDER = new Set(['cd', 'chdir', 'pushd', 'sl', 'set-location', 'push-location']);
 
 export class Guard {
-  constructor({ appDir, dataDir, home = os.homedir(), env = process.env, platform = process.platform }) {
+  constructor({ appDir, dataDir, home = os.homedir(), env = process.env, platform = process.platform, exists }) {
     this.win = platform === 'win32';
     this.path = this.win ? path.win32 : path.posix;
     this.real = platform === process.platform; // links can be followed only on the system itself
+    this.exists = exists || (this.real ? fs.existsSync : () => true);
     this.home = home;
     this.vars = {
       home, userprofile: home,
@@ -91,7 +92,7 @@ export class Guard {
     // "*" and "x/*.txt": the folder in front of it.
     const full = this.path.resolve(cwd, String(dir).replace(/(^|[\\/])[^\\/]*[*?[].*$/, '$1') || '.');
     const at = [full, this.#follow(full)].map((x) => `${this.#norm(x).replace(/\/$/, '')}/`);
-    return this.secretFiles.some((f) => (!this.real || fs.existsSync(f)) && [f, this.#follow(f)].map((x) => this.#norm(x)).some((x) => at.some((p) => x.startsWith(p))));
+    return this.secretFiles.some((f) => this.exists(f) && [f, this.#follow(f)].map((x) => this.#norm(x)).some((x) => at.some((p) => x.startsWith(p))));
   }
 
   // Claude Code runs commands that only read without asking, so a search through a whole folder could show the keys in it.
@@ -114,13 +115,14 @@ export class Guard {
       const option = (w) => /^-/.test(w) || (verbs[i] === 'findstr' && /^\/\w/.test(w));
       const has = (re) => rest.some((w) => option(w) && re.test(w));
       let deep;
-      if (/grep$/.test(verbs[i])) deep = has(/^-\w*[rR]|^--(?:dereference-)?recursive|^--directories=recurse/) || rest.includes('recurse');
+      if (/grep$/.test(verbs[i])) deep = has(/^-\w*[rR]|^--(?:dereference-)?recursive|^--directories=recurse|^--no-index/) || rest.includes('recurse');
       else if (verbs[i] === 'rg' || verbs[i] === 'ag') deep = has(/^--hidden|^-\w*[.u]|^--unrestricted/); // else they skip files whose name starts with a dot
       else if (verbs[i] === 'findstr') deep = has(/^\/s/i);
-      else deep = opens && (verbs[i] === 'find' || has(/^-(?:\w*R|r|re\w*|dep\w*)$|^-recurse/i));
+      else deep = opens && (verbs[i] === 'find' || has(/^-(?:\w*R|r|s|re\w*|dep\w*)$|^-recurse/i));
       if (!deep) continue;
-      const places = rest.filter((w) => !option(w)).slice(SEARCHES.test(verbs[i]) ? 1 : 0) // the first is what to look for
-        .filter((w) => !this.real || /[*?[]/.test(w) || fs.existsSync(this.path.resolve(at, w)));
+      const places = [...rest.filter((w) => !option(w)).slice(SEARCHES.test(verbs[i]) ? 1 : 0), // the first is what to look for
+        ...(words.includes('-C') && verbs[i] === 'grep' ? words.slice(0, i) : [])] // git -C folder grep
+        .filter((w) => /[*?[]/.test(w) || this.exists(this.path.resolve(at, w)));
       if ((places.length ? places : ['.']).some((p) => this.#holdsSecret(p, at))) return true;
     }
     return false;

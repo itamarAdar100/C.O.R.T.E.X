@@ -272,9 +272,10 @@ function queueSpeech(sentence) {
 // once: there is no "always" for this one.
 // agent: the name of the agent that asks, if it isn't Cortex itself.
 // outbound: an address that could carry something out (outbound.js). Never allowed for a whole project.
+// leaves: the online model that would get something you told a local one. Never allowed for a whole project either.
 // folder: of the project it is for. "Always in this project" is offered only while that project is the open one.
-function askApproval({ toolName, input, once, agent, outbound, folder }, signal) {
-  const forProject = !once && !outbound && !!folder && folder === projects.active?.dir && cfg.approvals.offers(folder, toolName, input);
+function askApproval({ toolName, input, once, agent, outbound, leaves, folder }, signal) {
+  const forProject = !once && !outbound && !leaves && !!folder && folder === projects.active?.dir && cfg.approvals.offers(folder, toolName, input);
   return new Promise((resolve) => {
     const id = ++approvalSeq;
     pendingApprovals.set(id, {
@@ -294,7 +295,7 @@ function askApproval({ toolName, input, once, agent, outbound, folder }, signal)
       resolve('deny');
     });
     if (!panelOpen) setPanel(true);
-    send('approval:request', { id, toolName, once: !!once, agent, outbound: !!outbound, project: forProject ? projects.active.name : null, input: summarizeInput(toolName, input) });
+    send('approval:request', { id, toolName, once: !!once, agent, outbound: !!outbound, leaves, project: forProject ? projects.active.name : null, input: summarizeInput(toolName, input) });
   });
 }
 

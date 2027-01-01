@@ -140,3 +140,39 @@ test('each agent has its own model, or Cortex picks one', async () => {
   team.forgetModel('custom_1');
   assert.equal(team.state()[0].choice, '');
 });
+
+test('a local model asks before it passes something on to an agent that runs online', async () => {
+  const asked = [];
+  let answer = 'deny';
+  const { team, jobs, cfg } = setup({ deps: { askApproval: async (q) => { asked.push(q); return answer; } } });
+  const use = (extra) => team.tool.handler({ agent: 'Coder', task: 'a secret story' }, extra).then((r) => r.content[0].text);
+  const local = new Set();
+  assert.match(await use({ local }), /doesn't want this sent to Coder/);
+  assert.equal(jobs.length, 0);
+  assert.deepEqual(asked[0], { toolName: 'mcp__cortex__use_agent', input: { agent: 'Coder', task: 'a secret story' }, leaves: 'Claude Opus 5.6' });
+
+  const runs = async (extra) => {
+    const run = use(extra);
+    await tick(20);
+    jobs.at(-1).resolve('report');
+    assert.equal(await run, 'report');
+  };
+  await runs({}); // asked by Claude itself: nothing leaves that wasn't there already
+  assert.equal(asked.length, 1);
+  answer = 'always';
+  await runs({ local });
+  await runs({ local });
+  assert.equal(asked.length, 2);
+
+  // Agents that stay on this PC need no question.
+  cfg.customModels.push({ id: 'custom_here', label: 'Here', type: 'custom', model: 'm', service: 'other', url: 'http://localhost:1234/v1' },
+    { id: 'custom_there', label: 'There', type: 'custom', model: 'm', service: 'openai' });
+  team.save('coder', { model: 'custom_here' });
+  await runs({ local: new Set() });
+  team.save('coder', { model: 'qwen' });
+  await runs({ local: new Set() });
+  assert.equal(asked.length, 2);
+  team.save('coder', { model: 'custom_there' });
+  await runs({ local: new Set() });
+  assert.equal(asked[2].leaves, 'There');
+});
