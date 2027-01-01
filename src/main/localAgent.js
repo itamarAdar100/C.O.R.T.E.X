@@ -89,7 +89,7 @@ export class LocalAgent {
     }
     const parsed = z.object(tool.inputSchema).safeParse(args || {});
     if (!parsed.success) return { text: `Invalid arguments: ${parsed.error.message}` };
-    const result = await tool.handler(parsed.data, { signal });
+    const result = await tool.handler(parsed.data, { signal, local: chat.allow });
     this.cfg.outbound?.came(fullName, args, '');
     const text = result.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
     const images = result.content.filter((b) => b.type === 'image').map((b) => b.data);

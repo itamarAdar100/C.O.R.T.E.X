@@ -271,7 +271,8 @@ function queueSpeech(sentence) {
 // once: there is no "always" for this one.
 // agent: the name of the agent that asks, if it isn't Cortex itself.
 // outbound: an address that could carry something out (outbound.js).
-function askApproval({ toolName, input, once, agent, outbound }, signal) {
+// leaves: the online model that would get something you told a local one.
+function askApproval({ toolName, input, once, agent, outbound, leaves }, signal) {
   return new Promise((resolve) => {
     const id = ++approvalSeq;
     pendingApprovals.set(id, { resolve });
@@ -280,7 +281,7 @@ function askApproval({ toolName, input, once, agent, outbound }, signal) {
       resolve('deny');
     });
     if (!panelOpen) setPanel(true);
-    send('approval:request', { id, toolName, once: !!once, agent, outbound: !!outbound, input: summarizeInput(toolName, input) });
+    send('approval:request', { id, toolName, once: !!once, agent, outbound: !!outbound, leaves, input: summarizeInput(toolName, input) });
   });
 }
 
