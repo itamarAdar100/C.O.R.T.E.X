@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { CortexAgent, isClaude } from './agent.js';
 import { DEFAULTS, saveTopLevel } from './config.js';
+import { checkAddress } from './modelBridge.js';
 
 export const CODER = DEFAULTS.agents[0];
 export const LIMITS = { name: 60, description: 400, notes: 4000 };
@@ -62,6 +63,7 @@ const setupSchema = (models) => ({
   },
 });
 
+const ONLINE = 'agents that run online'; // in a chat's list of what you allowed
 const norm = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const oneLine = (s) => s.replace(/\s+/g, ' ').trim();
 const written = (a) => createHash('sha256').update(JSON.stringify([a.name, a.description, a.notes, a.model || ''])).digest('hex').slice(0, 16);
@@ -359,6 +361,16 @@ export class AgentTeam {
       'Small talk, quick questions, memory and projects are yours. When an agent reports back, tell the user the result briefly.\n' + extra;
   }
 
+  // What you tell a local model stays on this PC, unless you agree to pass it on. local: what you allowed in that chat.
+  async #mayLeave(a, task, { local, signal }) {
+    const m = this.#modelOf(a);
+    if (!m || m.type === 'ollama' || this.cfg.claude.approvalMode === 'auto' || local.has(ONLINE)) return true;
+    if (m.type === 'custom' && m.url && checkAddress(m.url).here) return true;
+    const answer = await this.askApproval({ toolName: 'mcp__cortex__use_agent', input: { agent: a.name, task }, leaves: m.label }, signal);
+    if (answer === 'always') local.add(ONLINE);
+    return answer === 'allow' || answer === 'always';
+  }
+
   #useAgentTool() {
     return tool('use_agent',
       'Gives a task to one of your agents and returns its report. You write its prompt. It can take minutes. The agent knows its own ' +
@@ -368,6 +380,8 @@ export class AgentTeam {
           'mentioned, limits, and what the finished result should be'),
       }, async ({ agent, task }, extra) => {
         const a = this.find(agent);
+        const no = a && extra?.local && !(await this.#mayLeave(a, task, extra));
+        if (no) return { content: [{ type: 'text', text: `The user doesn't want this sent to ${a.name}, which runs online. Don't give it to another agent. Answer with what you can do yourself, or say what you can't.` }] };
         const text = a
           ? await this.run(a.id, task, extra?.signal)
           : `There is no agent called "${agent}". Your agents: ${this.list.map((x) => x.name).join(', ')}.`;

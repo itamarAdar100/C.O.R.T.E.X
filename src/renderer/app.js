@@ -4,6 +4,7 @@ import { Orb } from './orb.js';
 import { LiveVoice } from './live.js';
 import { ControlTint } from './control-tint.js';
 import { Pour } from './pour.js';
+import { SpeechWorker } from './stt-models.js';
 
 const api = window.cortex;
 const $ = (id) => document.getElementById(id);
@@ -264,10 +265,10 @@ const APPROVAL_TITLE = {
   mcp__cortex__act: '<b>Go ahead</b> with this step?',
 };
 
-api.onApproval(({ id, toolName, input, once, agent, outbound }) => {
+api.onApproval(({ id, toolName, input, once, agent, outbound, leaves }) => {
   const label = toolName.replace(/^mcp__cortex__/, 'Screen control: ').replace(/^mcp__([^_]+)__/, '$1: ');
   const el = addEl('approval', `
-    <div class="ask">${outbound ? `Let ${escapeHtml(agent || 'Cortex')} <b>open this address</b>? It wrote the address itself after reading something from outside. Check that nothing private is in it.` : APPROVAL_TITLE[toolName] || `${escapeHtml(agent || 'Cortex')} wants to use <b>${escapeHtml(label)}</b>`}</div>
+    <div class="ask">${leaves ? `Send this to <b>${escapeHtml(leaves)}</b>? The model you talk to runs on this PC, but this agent runs online, so what it is told leaves the PC.` : outbound ? `Let ${escapeHtml(agent || 'Cortex')} <b>open this address</b>? It wrote the address itself after reading something from outside. Check that nothing private is in it.` : APPROVAL_TITLE[toolName] || `${escapeHtml(agent || 'Cortex')} wants to use <b>${escapeHtml(label)}</b>`}</div>
     <div class="what">${escapeHtml(input || '')}</div>
     <div class="row">
       <button class="yes" data-a="allow">Allow</button>
@@ -468,48 +469,27 @@ async function finishListening(r) {
 
 // ---------- Local Whisper (free) ----------
 
-let worker = null;
-let workerSeq = 0;
-const workerJobs = new Map();
-
-function getWorker() {
-  if (worker) return worker;
-  worker = new Worker(new URL('./stt-worker.js', import.meta.url), { type: 'module' });
-  let progressEl = null;
-  worker.onmessage = (e) => {
-    const m = e.data;
-    if (m.type === 'progress') {
-      if (!progressEl) progressEl = addEl('tool', '', 'ltr');
-      progressEl.textContent = `⬇ Downloading speech models (one time): ${m.file} ${m.pct}%`;
-      return;
-    }
-    if (m.type === 'ready') {
-      if (progressEl) progressEl.textContent = `✓ Speech model ready (${m.device}).`;
-      progressEl = null;
-      return;
-    }
-    const job = workerJobs.get(m.id);
-    if (!job) return;
-    workerJobs.delete(m.id);
-    if (m.type === 'error') job.reject(new Error(m.message));
-    else {
-      api.sttLog?.({ language: m.language, text: m.text, ...m.info });
-      job.resolve(m.text);
-    }
-  };
-  return worker;
-}
+let progressEl = null;
+const speech = new SpeechWorker({
+  start: (cpu) => new Worker(new URL('./stt-worker.js', import.meta.url), { type: 'module', name: cpu ? 'cpu' : 'speech' }),
+  onProgress: (m) => {
+    if (!progressEl) progressEl = addEl('tool', '', 'ltr');
+    progressEl.textContent = `⬇ Downloading speech models (one time): ${m.file} ${m.pct}%`;
+  },
+  onReady: (m) => {
+    if (progressEl) progressEl.textContent = `✓ Speech model ready (${m.device}).`;
+    progressEl = null;
+  },
+});
 
 async function localTranscribe(blob) {
   // Whisper expects 16 kHz mono float samples.
   const decodeCtx = new OfflineAudioContext(1, 16000, 16000);
   const audio = await decodeCtx.decodeAudioData(await blob.arrayBuffer());
   const samples = audio.getChannelData(0);
-  const id = ++workerSeq;
-  return new Promise((resolve, reject) => {
-    workerJobs.set(id, { resolve, reject });
-    getWorker().postMessage({ id, type: 'transcribe', stt: cfg.stt, audio: samples });
-  });
+  const { text, language, info } = await speech.transcribe(cfg.stt, samples);
+  api.sttLog?.({ language, text, ...info });
+  return text;
 }
 
 // ---------- Gemini Live (voice-to-voice) ----------
@@ -732,5 +712,5 @@ api.onConfigChanged(async () => {
   showChat({ messages: await api.getChat() });
   tuckSoon(5000); // say hello first, then go away
   // Warm up the local speech models in the background so the first command is fast.
-  if (cfg.stt.provider === 'local') getWorker().postMessage({ type: 'preload', stt: cfg.stt });
+  if (cfg.stt.provider === 'local') speech.preload(cfg.stt);
 })();
