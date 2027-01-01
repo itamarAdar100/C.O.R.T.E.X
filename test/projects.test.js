@@ -26,7 +26,7 @@ test('project commands in English and Hebrew', () => {
 });
 
 test('remember commands', () => {
-  assert.equal(parseRemember('Remember that my sister is called Noa'), 'my sister is called Noa');
+  assert.equal(parseRemember('Remember that my sister is called Emily'), 'my sister is called Emily');
   assert.equal(parseRemember('תזכור שאני אוהב קפה בלי סוכר'), 'אני אוהב קפה בלי סוכר');
   assert.equal(parseRemember('what do you remember?'), null);
   // The ש of a word stays; the ש that means "that" goes.

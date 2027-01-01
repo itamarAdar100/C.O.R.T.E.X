@@ -26,7 +26,7 @@ const koffiMetrics = () => { const f = koffi.load('user32.dll').func('__stdcall'
 // A newer kind of app (WPF), for the slider.
 const SLIDER = `
 Add-Type -AssemblyName PresentationFramework
-$w = [Windows.Markup.XamlReader]::Parse('<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Cortex slider test" Width="400" Height="200" Left="600" Top="60" WindowStartupLocation="Manual"><StackPanel><Slider AutomationProperties.Name="Volume" Maximum="100"/><TextBox AutomationProperties.Name="City" Text="Haifa"/><TextBox AutomationProperties.Name="Story"/></StackPanel></Window>')
+$w = [Windows.Markup.XamlReader]::Parse('<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Cortex slider test" Width="400" Height="200" Left="600" Top="60" WindowStartupLocation="Manual"><StackPanel><Slider AutomationProperties.Name="Volume" Maximum="100"/><TextBox AutomationProperties.Name="City" Text="Chicago"/><TextBox AutomationProperties.Name="Story"/></StackPanel></Window>')
 $w.Content.Children[2].Text = 'line of text ' * 900
 $w.Add_ContentRendered({ $w.Activate(); [Console]::WriteLine('ready') })
 $null = $w.ShowDialog()`;
@@ -120,10 +120,10 @@ try {
       await look();
       console.log(elements);
       const slider = id('Volume');
-      assert.equal(await control.act([{ do: 'set', el: slider, value: 40 }, { do: 'fill', el: id('City'), text: 'תל אביב' }]), 'Done.');
+      assert.equal(await control.act([{ do: 'set', el: slider, value: 40 }, { do: 'fill', el: id('City'), text: 'בוסטון' }]), 'Done.');
       await look();
       assert.match(line('Volume'), /= 40/);
-      assert.match(line('City'), /= "תל אביב"/);
+      assert.match(line('City'), /= "בוסטון"/);
       assert.match(await control.act([{ do: 'set', el: slider, value: 400 }]), /goes from 0 to 100/);
       const a = await control.readText(id('Story')); // long text comes in parts
       const b = await control.readText(id('Story'), 6000);

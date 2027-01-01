@@ -176,15 +176,15 @@ test('roll back: rules in order, skills, memory; forgetting is final', async () 
   assert.equal(t.skill(), BODY);
   assert.equal(t.it.data.corrections[0].status, 'gaveup');
 
-  t.memory.save('The user lives in Tel Aviv');
-  t.memory.replace(t.memory.read('global')[0], 'The user lives in Haifa', 'global');
+  t.memory.save('The user lives in Boston');
+  t.memory.replace(t.memory.read('global')[0], 'The user lives in Chicago', 'global');
   const [added, moved] = t.it.data.history.slice(-2);
   assert.throws(() => t.it.rollback(added.id), /changed again/);
   t.it.rollback(moved.id);
-  assert.match(t.memory.read('global')[0], /Tel Aviv/);
-  t.memory.replace(t.memory.read('global')[0], 'The user lives in Eilat', 'global');
-  t.memory.forget('Eilat');
-  assert.doesNotMatch(fs.readFileSync(t.file, 'utf8'), /Eilat/);
+  assert.match(t.memory.read('global')[0], /Boston/);
+  t.memory.replace(t.memory.read('global')[0], 'The user lives in Miami', 'global');
+  t.memory.forget('Miami');
+  assert.doesNotMatch(fs.readFileSync(t.file, 'utf8'), /Miami/);
 });
 
 test('permissions changed in the file do not count until you accept them', async () => {

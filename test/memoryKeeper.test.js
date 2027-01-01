@@ -33,27 +33,27 @@ const mem = (...memories) => ({ memories: memories.map((m) => ({ replaces: '', .
 const tick = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test('saves by itself once the conversation is quiet, in one go', async () => {
-  const t = setup(() => mem({ fact: 'לאחות של המשתמש קוראים נועה' }));
-  t.keeper.add({ user: 'אחותי נועה באה מחר', assistant: 'איזה כיף' });
+  const t = setup(() => mem({ fact: 'לאחות של המשתמש קוראים אמילי' }));
+  t.keeper.add({ user: 'אחותי אמילי באה מחר', assistant: 'איזה כיף' });
   t.keeper.add({ user: 'מה השעה?', assistant: 'עשר' });
   assert.equal(t.asks.length, 0);
   await tick(60);
   assert.equal(t.asks.length, 1);
-  assert.match(t.asks[0].prompt, /אחותי נועה[\s\S]*מה השעה/);
-  assert.deepEqual(t.facts('global'), ['לאחות של המשתמש קוראים נועה']);
+  assert.match(t.asks[0].prompt, /אחותי אמילי[\s\S]*מה השעה/);
+  assert.deepEqual(t.facts('global'), ['לאחות של המשתמש קוראים אמילי']);
   assert.equal(t.saved.length, 1);
 });
 
 test('a changed fact replaces the old one; unknown ids are added; repeats are silent', async () => {
   const t = setup((_a, n) => (n === 1
-    ? mem({ fact: 'The user lives in Haifa', replaces: 'G1' }, { fact: 'The user has a dog', replaces: 'G99' }, { fact: 'The user likes tea' })
+    ? mem({ fact: 'The user lives in Chicago', replaces: 'G1' }, { fact: 'The user has a dog', replaces: 'G99' }, { fact: 'The user likes tea' })
     : mem()));
-  t.memory.save('The user lives in Tel Aviv');
+  t.memory.save('The user lives in Boston');
   t.memory.save('The user likes tea');
-  t.keeper.add({ user: 'I moved to Haifa' });
+  t.keeper.add({ user: 'I moved to Chicago' });
   await t.keeper.flush();
-  assert.match(t.asks[0].prompt, /G1: \[.*\] The user lives in Tel Aviv/);
-  assert.deepEqual(t.facts('global'), ['The user likes tea', 'The user lives in Haifa', 'The user has a dog']);
+  assert.match(t.asks[0].prompt, /G1: \[.*\] The user lives in Boston/);
+  assert.deepEqual(t.facts('global'), ['The user likes tea', 'The user lives in Chicago', 'The user has a dog']);
   assert.deepEqual(t.saved.map((s) => s.replaced), [true, false]);
 });
 
@@ -77,25 +77,25 @@ test('project facts go to the project that was open at the time', async () => {
 });
 
 test('a project never changes the general memory', async () => {
-  const t = setup(() => mem({ fact: 'The user lives in Haifa', replaces: 'G1' }));
-  t.memory.save('The user lives in Tel Aviv');
+  const t = setup(() => mem({ fact: 'The user lives in Chicago', replaces: 'G1' }));
+  t.memory.save('The user lives in Boston');
   const site = project(t.root, 'site');
   t.projects.active = site;
-  t.keeper.add({ user: 'I moved to Haifa' });
+  t.keeper.add({ user: 'I moved to Chicago' });
   await t.keeper.flush();
-  assert.deepEqual(t.facts('global'), ['The user lives in Tel Aviv']);
-  assert.deepEqual(t.facts('project', site), ['The user lives in Haifa']);
+  assert.deepEqual(t.facts('global'), ['The user lives in Boston']);
+  assert.deepEqual(t.facts('project', site), ['The user lives in Chicago']);
   t.memory.save('Drinks tea');
   t.memory.save('Drinks tea and coffee', 'global');
   t.memory.forget('drinks tea');
-  assert.deepEqual(t.facts('project', site), ['The user lives in Haifa']);
+  assert.deepEqual(t.facts('project', site), ['The user lives in Chicago']);
   assert.equal(t.facts('global').length, 2, 'the same words in the general memory stay');
 });
 
 test('never saves secrets', async () => {
   for (const s of ['The wifi password is hunter2', 'הסיסמה של המשתמש לוויי-פיי היא חתול', 'API key: abc', 'sk-ant-REDACTED',
     'Card 4580 1234 5678 9012', 'The PIN of the user is 1234']) assert.ok(looksSecret(s), s);
-  for (const s of ['The user uses Bitwarden as a password manager', 'המשתמש גר בחיפה', 'Mom\'s phone is 052-123-4567', 'The user wakes up at 7:00']) assert.ok(!looksSecret(s), s);
+  for (const s of ['The user uses Bitwarden as a password manager', 'המשתמש גר בשיקגו', 'Mom\'s phone is 617-555-0123', 'The user wakes up at 7:00']) assert.ok(!looksSecret(s), s);
   const t = setup(() => mem({ fact: 'The wifi password is hunter2' }));
   t.keeper.add({ user: 'the wifi password is hunter2' });
   await t.keeper.flush();

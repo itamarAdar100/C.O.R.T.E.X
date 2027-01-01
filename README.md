@@ -175,7 +175,9 @@ npm run check   # syntax check of the main process
 node test/uia.windows.js   # Windows only: opens test windows and controls them, so leave the mouse alone
 ```
 
-Parts of the computer control come from NVIDIA's NOCA (Apache-2.0); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+## License
+
+MIT, see [LICENSE](LICENSE). Parts of the computer control come from NVIDIA's NOCA and stay under Apache-2.0; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Known limits (prototype)
 
