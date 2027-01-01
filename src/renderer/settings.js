@@ -935,7 +935,7 @@ function projectDetail(p) {
       return row(fact, date, cross(`Forget: ${fact}`, () => change('Forgotten', 'removeProjectMemory', p.id, line)));
     }) : h('div.empty', {}, 'Nothing yet.')),
     h('div.field-label', {}, 'Allowed without asking. For Cortex and your agents, only in this project.'),
-    h('div.list', {}, d.approvals.length ? d.approvals.map((a) => row(a.label, a.shell ? 'Commands that go online still ask' : '',
+    h('div.list', {}, d.approvals.length ? d.approvals.map((a) => row(a.label, a.shell ? 'Common commands that go online or install something still ask. Cortex can’t recognise all of them.' : '',
       cross(`Ask again: ${a.label}`, () => change('Cortex will ask again', 'removeApproval', p.id, a.tool))))
       : h('div.empty', {}, 'Nothing yet. Choose “Always in this project” when Cortex asks.')),
     h('div.field-label', {}, 'Conversations'),

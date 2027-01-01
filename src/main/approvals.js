@@ -8,19 +8,29 @@ import path from 'node:path';
 import { saveFile } from './files.js';
 
 const SHELLS = new Set(['Bash', 'PowerShell', 'Monitor']);
+const then = (programs, words) => String.raw`\b(?:${programs})\b[^;&|\n]*\s(?:${words})(?=[\s"';)&|]|$)`; // npm … install
 // A command that could send something out is asked about each time. Only the usual ways are recognised: a script can hide it.
 const ONLINE = new RegExp([
   String.raw`\w+:\/\/`, // https://, ftp://, also in a script
-  String.raw`(?:^|[\s"'=])\\\\[\w.-]+\\`, // \\server\folder
+  String.raw`(?:^|[\s"'=])(?:\\\\|\/\/)[\w.-]+[\\/]`, // \\server\folder, //server/folder
   String.raw`\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|start-bitstransfer|bitsadmin|certutil|send-mailmessage)\b`,
-  String.raw`\b(?:ssh|scp|sftp|ftp|rsync|nc|ncat|telnet|ping|nslookup|resolve-dnsname|test-netconnection|gh|aws|gcloud|az)\b`,
-  String.raw`\b(?:net\.webclient|net\.http|net\.sockets)\b`,
-  String.raw`\bgit\b[^;&|\n]*\b(?:push|remote|fetch|pull|clone)\b`,
-  String.raw`\b(?:npm|pnpm|yarn|docker|twine)\b[^;&|\n]*\b(?:publish|push|upload)\b`,
-  String.raw`\s-e(?:c|nc\w*)\b`, // PowerShell's encoded command: can't be read
+  String.raw`\b(?:ssh|scp|sftp|ftp|rsync|nc|ncat|telnet|ping|nslookup|resolve-dnsname|test-netconnection|tnc|test-connection|tracert|mstsc|new-pssession|enter-pssession|gh|aws|gcloud|az)\b`,
+  String.raw`\bnet\.(?:web\w*|http\w*|sockets|dns|mail|ftp\w*|networkinformation)\b|\bnet\s+use\b|\s-computername\b`,
+  // A page opened in the browser: Start-Process chrome example.com
+  String.raw`\b(?:start|start-process|saps|explorer)\b[^;&|\n]*\b(?:chrome|msedge|firefox|brave|opera|[\w-]+\.(?:com|net|org|io|dev|app|ai|co|me|info|xyz|edu|gov|il))\b`,
+  String.raw`\bgit\b[^;&|\n]*\b(?:push|remote|fetch|pull|clone|submodule|ls-remote)\b`,
+  // Installing brings in programs from the internet, which may run at once.
+  then('npm|pnpm|yarn|bun', 'install|i|in|add|ci|it|install-test|install-ci-test|update|up|upgrade|exec|x|dlx|create|init|publish|login|audit|view|info|outdated'),
+  String.raw`\byarn\s*(?:$|[;&|\n])`, // the same as yarn install
+  String.raw`\b(?:npx|pnpx|bunx|uvx|pipx|winget|choco|scoop|apt|apt-get|brew|dnf|yum|pacman|apk|twine)\b`,
+  String.raw`\b(?:install|save|update|find|publish)-(?:module|package|script|psresource|packageprovider)\b`,
+  then(String.raw`pip[\d.]*|uv|poetry|conda|mamba|gem|bundle|composer`, 'install|download|add|sync|lock|run|update|upgrade|create|require|publish|push|search'),
+  then('cargo|go|dotnet|nuget', 'install|add|get|fetch|update|restore|search|publish|push|download|tool'),
+  then('docker|podman|ollama', 'pull|push|run|build|login|up|create'),
+  String.raw`\b(?:powershell|pwsh)\b[^;&|\n]*\s[-/]e(?:c|n\w*)?(?=\s|$)`, // PowerShell's encoded command: can't be read
 ].join('|'), 'i');
 
-const label = (tool) => tool.replace(/^mcp__cortex__/, 'Screen control: ').replace(/^mcp__([^_]+)__/, '$1: ');
+const label = (tool) => (tool === 'mcp__cortex__control_computer' ? 'Control the computer' : tool).replace(/^mcp__cortex__/, 'Screen control: ').replace(/^mcp__([^_]+)__/, '$1: ');
 
 export class ProjectApprovals {
   // lock: { seal(text) -> Buffer, open(Buffer) -> text }

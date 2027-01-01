@@ -29,6 +29,8 @@ test('an approval counts for its project only, and after a restart', () => {
     assert.ok(!s.allows('/p/beta', 'Write', {}));
     for (const none of [undefined, null, '']) assert.ok(!s.allows(none, 'Write', {}) && !s.offers(none, 'Write', {}));
   }
+  a.add('/p/gamma', 'mcp__cortex__control_computer');
+  assert.equal(a.list('/p/gamma')[0].label, 'Control the computer');
   a.forgetConnection('mail');
   assert.deepEqual(new ProjectApprovals({ dir, lock }).list('/p/alpha').map((x) => x.tool), ['Write']);
   a.remove('/p/alpha', 'Write');
@@ -41,15 +43,19 @@ test('a list that Cortex did not write itself counts for nothing', () => {
   assert.ok(!new ProjectApprovals({ dir, lock }).allows('/p/alpha', 'Bash', { command: 'ls' }));
 });
 
-test('commands that go online still ask', () => {
+test('commands that go online or install something still ask', () => {
   const a = new ProjectApprovals({ dir: fresh(), lock });
   a.add('/p', 'Bash');
   a.add('/p', 'PowerShell');
-  for (const command of ['ls -la', 'npm test', 'git commit -m "first version"', 'Get-ChildItem C:\\Users', 'node -e "1+1"', 'python build.py']) {
+  for (const command of ['ls -la', 'npm test', 'git commit -m "first version"', 'Get-ChildItem C:\\Users', 'node -e "1+1"', 'npm run build', 'npm test -- --ci', 'pip list', 'git status', 'yarn test', 'cargo test', 'docker ps', 'type install.txt', 'powershell -ExecutionPolicy Bypass -File build.ps1', 'sed -e s/a/b/ x.txt', 'Start-Process notepad notes.txt', 'dotnet build', 'python build.py']) {
     assert.ok(a.allows('/p', 'Bash', { command }), command);
   }
   for (const command of ['curl example.com', 'cat notes.txt | nc host 80', 'git push', 'git -C x push origin main', 'copy a.txt \\\\server\\share\\', 'iwr example.com',
-    'python -c "open(\'https://example.com\')"', 'nslookup secret.example.com', 'npm publish', 'powershell -enc AAAA', '(New-Object Net.WebClient).UploadString(1)']) {
+    'python -c "open(\'https://example.com\')"', 'nslookup secret.example.com', 'npm publish', 'npm install', 'npm.cmd i left-pad', 'npm --prefix app ci', 'cd app; npm install', 'npx cowsay hi', 'yarn', 'yarn add x', 'pip install x', 'pip3.12 install x',
+    'python -m pip install x', 'py -m pip download x', 'uv pip install x', 'winget install x', 'choco install x', 'Install-Module Pester', 'cargo install x', 'go get x', 'dotnet add package x',
+    'docker pull x', 'cmd /c "npm install"', 'git submodule update', 'Test-Connection example.com', 'tnc example.com',
+    '[Net.Dns]::GetHostAddresses("x")', 'Start-Process chrome example.com', 'start example.com', 'Copy-Item a.txt //server/share', 'powershell -e AAAA', 'powershell -en AAAA', 'pwsh /enc AAAA', 'pwsh.exe -EncodedCommand AAAA',
+    'powershell -enc AAAA', '(New-Object Net.WebClient).UploadString(1)']) {
     assert.ok(!a.allows('/p', 'PowerShell', { command }), command);
     assert.ok(!a.offers('/p', 'Bash', { command }), command);
   }

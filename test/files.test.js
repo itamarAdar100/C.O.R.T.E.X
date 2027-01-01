@@ -40,7 +40,7 @@ test('the speech log keeps the newest lines and stays small', () => {
 
 test('forgetting: never by date, and never several at once unless asked', async () => {
   const mem = new MemoryStore(tmp(), { active: null });
-  for (const f of ['Likes tea', 'Has a green tea set', 'Lives in Haifa']) mem.save(f);
+  for (const f of ['Likes tea', 'Has a green tea set', 'Lives in Chicago']) mem.save(f);
   const year = mem.read('global')[0].slice(1, 5);
   assert.deepEqual(mem.forget(year), { removed: [], found: [] });
   assert.equal(mem.forget('tea').found.length, 2);
@@ -48,7 +48,7 @@ test('forgetting: never by date, and never several at once unless asked', async 
   const tool = Object.fromEntries(memoryTools(mem).map((t) => [t.name, (a) => t.handler(a).then((r) => r.content[0].text)]));
   assert.match(await tool.memory_forget({ text: 'tea' }), /Nothing was deleted[^]*Likes tea[^]*green tea set/);
   await tool.memory_forget({ text: mem.read('global')[0] }); // one whole line, with its date
-  assert.deepEqual(mem.read('global').map((l) => l.slice(13)), ['Has a green tea set', 'Lives in Haifa']);
+  assert.deepEqual(mem.read('global').map((l) => l.slice(13)), ['Has a green tea set', 'Lives in Chicago']);
   mem.save('Likes tea');
   assert.equal(mem.forget('tea', { all: true }).removed.length, 2);
   assert.match(await tool.memory_save({ fact: 'The wifi password is swordfish' }), /Not saved/);
