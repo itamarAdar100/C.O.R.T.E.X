@@ -46,6 +46,7 @@ contextBridge.exposeInMainWorld('cortex', {
   onAudio: on('tts:audio'),
   onStopAudio: on('tts:stop'),
   onApproval: on('approval:request'),
+  onApprovalEnded: on('approval:ended'),
   onTalkHotkey: on('hotkey:talk'),
   onHoldHotkey: on('hotkey:hold'),
   onToggleVisible: on('ui:toggleVisible'),

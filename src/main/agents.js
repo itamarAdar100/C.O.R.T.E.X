@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { CortexAgent, isClaude } from './agent.js';
 import { DEFAULTS, saveTopLevel } from './config.js';
-import { checkAddress } from './modelBridge.js';
+import { onThisPc } from './modelBridge.js';
 
 export const CODER = DEFAULTS.agents[0];
 export const LIMITS = { name: 60, description: 400, notes: 4000 };
@@ -364,8 +364,7 @@ export class AgentTeam {
   // What you tell a local model stays on this PC, unless you agree to pass it on. local: what you allowed in that chat.
   async #mayLeave(a, task, { local, signal }) {
     const m = this.#modelOf(a);
-    if (!m || m.type === 'ollama' || this.cfg.claude.approvalMode === 'auto' || local.has(ONLINE)) return true;
-    if (m.type === 'custom' && m.url && checkAddress(m.url).here) return true;
+    if (!m || onThisPc(m) || this.cfg.claude.approvalMode === 'auto' || local.has(ONLINE)) return true;
     const answer = await this.askApproval({ toolName: 'mcp__cortex__use_agent', input: { agent: a.name, task }, leaves: m.label }, signal);
     if (answer === 'always') local.add(ONLINE);
     return answer === 'allow' || answer === 'always';

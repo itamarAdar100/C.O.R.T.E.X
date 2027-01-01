@@ -28,6 +28,8 @@ test('spoken switch commands in English and Hebrew', () => {
     ['תחליף את המודל לאופוס', 'claude'],
     ['תעבור לקלוד', 'claude'],
     ['תחליף את המודל לקווין', 'qwen'],
+    ['switch to the local qwen model', 'qwen'],
+    ['use Claude Sonnet 5.6 please', 'sonnet'],
     ["תשתמש בג'מה", 'gemma'],
     ['עבור למודל לאמה', 'llama'],
   ];
@@ -50,7 +52,7 @@ test('picking a Claude model changes the model, in the same conversation', async
 });
 
 test('normal requests are not model commands', () => {
-  for (const text of ['open spotify', 'go to google.com', 'use chrome to open youtube', 'למה השמיים כחולים?']) {
+  for (const text of ['open spotify', 'go to google.com', 'use chrome to open youtube', 'go to claude.ai', 'use cloud storage', 'תעבור לחלון של קלוד', 'use the llama picture', 'למה השמיים כחולים?']) {
     const cmd = parseModelCommand(text);
     assert.ok(!cmd || !matchModel(cmd.query, models), text);
   }
@@ -89,4 +91,45 @@ test('local agent streams text, calls a tool and finishes', async () => {
   server.close();
   assert.deepEqual(opened, ['notepad']);
   assert.match(text, /Opening it\.[\s\S]*Done!/);
+});
+
+test('a model that was looked up too late does not stop what you did meanwhile', async () => {
+  const b = new Brains({ ...structuredClone(DEFAULTS), brain: 'claude' }, { tools: [] });
+  let stopped = 0;
+  b.stopAll = () => { stopped++; };
+  assert.equal(await b.switchTo('sonnet', () => false), null);
+  assert.equal(b.active.id, 'claude');
+  assert.equal(stopped, 0);
+});
+
+test('after a stop, a local model starts no other tool of the same answer', async () => {
+  const server = http.createServer((req, res) => {
+    if (req.url === '/api/show') return res.end(JSON.stringify({ capabilities: ['tools'] }));
+    res.end(`${JSON.stringify({ message: { content: '', tool_calls: [1, 2].map((n) => ({ function: { name: 'step', arguments: { n } } })) } })}\n`);
+  }).listen(0);
+  await new Promise((r) => server.once('listening', r));
+  const cfg = structuredClone(DEFAULTS);
+  cfg.ollama.baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const asked = [];
+  const ran = [];
+  const a = new LocalAgent(cfg, {
+    model: 'x',
+    computerTools: [{ name: 'step', description: '', inputSchema: { n: z.number() }, handler: async ({ n }) => { ran.push(n); return { content: [] }; } }],
+    askApproval: async ({ input }) => { asked.push(input.n); a.stop(); return 'deny'; },
+  });
+  const done = await new Promise((r) => a.send('go', { onDone: r, onError: r }));
+  server.close();
+  assert.equal(done.aborted, true);
+  assert.deepEqual([asked, ran], [[1], []]);
+});
+
+test('a model of your own on this PC reads your talks itself, not Claude', async () => {
+  const cfg = { ...structuredClone(DEFAULTS), brain: 'claude', customModels: [
+    { id: 'custom_here', type: 'custom', label: 'Here', model: 'h', url: 'http://localhost:1234/v1' }] };
+  const asked = [];
+  const b = new Brains(cfg, { tools: [], bridge: { askJson: async (m) => { asked.push(m.id); return { memories: [] }; } } });
+  b.claude.askJson = async () => assert.fail('went to Claude');
+  assert.deepEqual(await b.extract({ local: 'custom_here', prompt: 'x' }), { memories: [] });
+  await b.ask({ local: 'custom_here', prompt: 'x' });
+  assert.deepEqual(asked, ['custom_here', 'custom_here']);
 });

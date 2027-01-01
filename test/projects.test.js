@@ -29,6 +29,14 @@ test('remember commands', () => {
   assert.equal(parseRemember('Remember that my sister is called Noa'), 'my sister is called Noa');
   assert.equal(parseRemember('תזכור שאני אוהב קפה בלי סוכר'), 'אני אוהב קפה בלי סוכר');
   assert.equal(parseRemember('what do you remember?'), null);
+  // The ש of a word stays; the ש that means "that" goes.
+  for (const [text, want] of [['תזכור שרה אוהבת שוקולד', 'שרה אוהבת שוקולד'], ['תזכור שלום בא מחר', 'שלום בא מחר'], ['תזכור שהחתול שלי לבן', 'החתול שלי לבן'],
+    ['תזכור שמחר יש לי תור', 'מחר יש לי תור'], ['תזכור שאלה חשובה', 'שאלה חשובה'], ['remember that when I drive, answer short', 'when I drive, answer short']]) {
+    assert.equal(parseRemember(text), want);
+  }
+  for (const text of ['remember when we talked about the trip?', 'Remember when we met', 'remember what I told you', 'תזכור מה אמרתי לך', 'תזכור כשדיברנו על הטיול']) {
+    assert.equal(parseRemember(text), null, text);
+  }
   const everywhere = (t) => splitEverywhere(parseRemember(t));
   assert.deepEqual(everywhere('Remember everywhere that I am vegan'), { fact: 'I am vegan', everywhere: true });
   assert.deepEqual(everywhere('remember everywhere, not only in this project: I am vegan'), { fact: 'I am vegan', everywhere: true });
@@ -59,7 +67,7 @@ test('creating a project scaffolds a full Claude Code project', () => {
   assert.equal(mem.read('project').length, 1);
   assert.match(mem.promptBlock(), /Prefers short answers[\s\S]*Uses Tailwind/);
   assert.equal(mem.search('tailwind')[0].scope, 'project');
-  assert.equal(mem.forget('tailwind'), 1);
+  assert.equal(mem.forget('tailwind').removed.length, 1);
   assert.equal(mem.read('project').length, 0);
   assert.ok(slugify('My Site!') === 'my-site');
 });

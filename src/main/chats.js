@@ -5,6 +5,7 @@
 // reach another: Claude's session, the local models' history, Gemini's handle, "Always this chat".
 import fs from 'node:fs';
 import path from 'node:path';
+import { saveFile } from './files.js';
 
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const ID = /^[a-z0-9]+$/;
@@ -118,7 +119,7 @@ export class ChatStore {
       // Private talk: stays out of the project's git history.
       fs.writeFileSync(path.join(this.#dir(p), '.gitignore'), '*\n');
       const { id, title, updated, messages, sessions } = chat;
-      fs.writeFileSync(file, JSON.stringify({ id, title, updated, messages, sessions }, null, 1));
+      saveFile(file, JSON.stringify({ id, title, updated, messages, sessions }, null, 1));
     } catch (err) {
       console.warn('[chats] not saved:', err.message);
     }

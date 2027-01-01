@@ -187,6 +187,10 @@ export class LocalAgent {
         const shots = [];
         for (const call of toolCalls) {
           const name = call.function?.name;
+          if (abort.signal.aborted) { // stopped during the one before: the rest must not start
+            history.push({ role: 'tool', tool_name: name, content: 'Stopped by the user.' });
+            continue;
+          }
           let args = call.function?.arguments ?? {};
           if (typeof args === 'string') {
             try { args = JSON.parse(args); } catch { args = {}; }
@@ -201,6 +205,7 @@ export class LocalAgent {
           if (out.images?.length) shots.push(...out.images);
           history.push({ role: 'tool', tool_name: name, content: out.text });
         }
+        if (abort.signal.aborted) throw abort.signal.reason;
         if (shots.length) {
           history.push(vision
             ? { role: 'user', content: 'Here is the screenshot you just took.', images: shots.slice(-1) }

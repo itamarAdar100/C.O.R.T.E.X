@@ -111,3 +111,18 @@ test('a folder without saved keys in it can be searched', () => {
   const g = new Guard({ appDir: `${home}\\cortex`, dataDir: `${home}\\AppData\\Roaming\\cortex`, home, env: {}, platform: 'win32', exists: () => false });
   assert.equal(g.check('Grep', { pattern: 'KEY', path: home }), null);
 });
+
+test('paths put together by PowerShell, and the services a project starts', () => {
+  const g = new Guard({ appDir: 'C:\\Users\\me\\cortex', dataDir: 'C:\\Users\\me\\AppData\\Roaming\\cortex', home: 'C:\\Users\\me', env: {}, platform: 'win32' });
+  const run = (command) => g.check('PowerShell', { command }, 'C:\\Users\\me\\Documents');
+  for (const c of [
+    'Get-Content (Join-Path $env:APPDATA cortex\\.env)',
+    'Remove-Item (Join-Path -Path "$env:APPDATA" -ChildPath \'cortex\') -Recurse',
+    'gc (Join-Path (Join-Path $env:APPDATA "cortex") ".env")',
+    "gc ([IO.Path]::Combine($env:APPDATA, 'cortex', '.env'))",
+    'Set-Content .mcp.json x',
+  ]) assert.ok(run(c), c);
+  for (const c of ['Get-ChildItem (Join-Path $env:APPDATA Spotify)', 'Get-Content (Join-Path $HOME notes.txt)']) assert.equal(run(c), null, c);
+  assert.ok(g.check('Write', { file_path: 'D:\\work\\site\\.mcp.json' }));
+  assert.equal(g.check('Read', { file_path: 'D:\\work\\site\\.mcp.json' }), null);
+});

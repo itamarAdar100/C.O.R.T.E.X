@@ -223,10 +223,15 @@ export class ControlAgent {
       await this.control.idle(); // the job before this one may still be letting go
       if (asked.signal.aborted) return 'Stopped by the user.';
       this.control.begin();
-      const [session, picture] = await Promise.all([this.#session(), this.control.look()]);
-      if (asked.signal.aborted) {
-        session.abort.abort();
-        return 'Stopped by the user.';
+      const starting = this.#session();
+      let session;
+      let picture;
+      try {
+        [session, picture] = await Promise.all([starting, this.control.look()]);
+        asked.signal.throwIfAborted();
+      } catch (err) {
+        starting.then((s) => { s.close?.(); s.abort.abort(); }, () => {}); // no picture, or stopped: nobody uses this session any more
+        throw err;
       }
       session.job.signal = asked.signal;
       asked.signal.addEventListener('abort', () => session.abort.abort());

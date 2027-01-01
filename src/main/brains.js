@@ -3,6 +3,7 @@
 import { CortexAgent } from './agent.js';
 import { LocalAgent, listOllamaModels } from './localAgent.js';
 import { LiveAgent } from './liveAgent.js';
+import { onThisPc } from './modelBridge.js';
 
 const norm = (s) => s.toLowerCase().replace(/[.,!?;:"“”'׳״()]/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -37,21 +38,29 @@ export function parseQuit(text) {
 }
 
 const CLAUDE_WORDS = ['claude', 'cloud', 'קלוד'];
+// May stand around a model's name without changing what is meant.
+const FILLERS = new Set(['the', 'my', 'a', 'model', 'brain', 'version', 'local', 'new', 'latest', 'please', 'now', 'again', 'instead', 'for', 'me',
+  'מודל', 'המודל', 'של', 'גרסה', 'גרסת', 'המקומי', 'החדש', 'עכשיו', 'שוב', 'בבקשה', 'במקום']);
+const wordsOf = (s) => norm(s).split(/[\s:/_-]+/).filter(Boolean);
+const namesOf = (m) => [m.id, m.label, m.model, ...(m.aliases || [])].filter(Boolean);
 
-// Finds the model a free-text query refers to, or null.
+// Finds the model a free-text query refers to, or null. All of it has to be about a model: "use cloud storage" and
+// "go to claude.ai" are things to do.
 export function matchModel(query, models) {
   const words = norm(query).split(' ').filter(Boolean);
   // "claude sonnet" is Sonnet; "claude" alone is the first Claude model.
   const rest = words.filter((w) => !CLAUDE_WORDS.includes(w)).join(' ');
   const specific = matchName(rest, models);
   if (specific || rest.length === words.join(' ').length) return specific;
-  return models.find((m) => m.type === 'claude') || null;
+  return words.every((w) => CLAUDE_WORDS.includes(w) || FILLERS.has(w)) ? models.find((m) => m.type === 'claude') || null : null;
 }
 
 function matchName(q, models) {
   if (!q) return null;
   for (const m of models) {
-    const names = [m.id, m.label, m.model, ...(m.aliases || [])].filter(Boolean).map(norm);
+    const names = namesOf(m).map(norm);
+    const known = new Set(namesOf(m).flatMap(wordsOf));
+    if (!wordsOf(q).every((w) => known.has(w) || FILLERS.has(w) || /^\d+\w?$/.test(w))) continue;
     if (names.some((n) => q === n || q.split(' ').includes(n) || (n.length > 3 && q.includes(n)))) return m;
   }
   return null;
@@ -166,6 +175,8 @@ export class Brains {
 
   // For the automatic memory. local: id of a local model that was talked to, or null to use Claude.
   extract({ local, ...ask }) {
+    const own = local && this.all.find((m) => m.id === local && m.type === 'custom');
+    if (own) return this.bridge.askJson(own, ask);
     const agent = local && this.locals.get(local);
     if (local && !agent) throw new Error(`${local} is not available.`);
     return agent ? agent.askJson(ask) : this.claude.askJson({ ...ask, model: this.cfg.memory.model });
@@ -174,8 +185,9 @@ export class Brains {
   // One question without tools or a conversation, for self-improvement. local: as above.
   ask({ local, ...ask }) {
     if (!local) return this.claude.askJson(ask);
-    const m = this.all.find((x) => x.id === local && x.type === 'ollama');
+    const m = this.all.find((x) => x.id === local && onThisPc(x));
     if (!m) throw new Error(`${local} is not available.`);
+    if (m.type === 'custom') return this.bridge.askJson(m, ask);
     return new LocalAgent(this.cfg, { model: m.model }).askJson(ask);
   }
 
@@ -186,9 +198,10 @@ export class Brains {
     return matchModel(query, this.models);
   }
 
-  async switchTo(query) {
+  // wanted(): false if you went on to something else while the model was looked up.
+  async switchTo(query, wanted = () => true) {
     const m = await this.findModel(query);
-    if (!m) return null;
+    if (!m || !wanted()) return null;
     this.stopAll();
     this.active = m;
     return m;

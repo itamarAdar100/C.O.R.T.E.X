@@ -292,16 +292,28 @@ export function parseProjectCommand(text) {
   return null;
 }
 
+// In "תזכור שאני…" the ש means "that"; in "תזכור שרה אוהבת…" it belongs to the name. Taken off only where it must be
+// "that": a spare ש still reads well, a missing one changes the word.
+const AFTER_THAT = /^(?:אני|אנחנו|אנו|אתה|את|אתם|הוא|היא|הם|הן|זה|זאת|זו|יש|אין|לי|לנו|לא|כל|כבר|תמיד|אף|מחר|היום|אתמול|בכל|ביום|בשבוע|בחודש|בשנה|צריך|צריכה|מספר|יום|קוראים|נולדתי|גר|גרה|עובד|עובדת)(?=[\s,:]|$)|^ה[א-ת]{2,}|^א(?!ל[הו]|ול(?=\s)|רי|ג|ר[קט])[א-ת]{2,}/;
+const withoutThat = (s) => (s[0] === 'ש' && AFTER_THAT.test(s.slice(1)) ? s.slice(1) : s.replace(/^כי\s+/, ''));
+
+// Nothing to save, but something to talk about: "remember when we…", "תזכור מה אמרתי?"
+const NOT_A_FACT = /[?？]\s*$|^(?:when|how|what|where|who|whom|whose|why|which|if|whether|me|us)\b|^(?:כש[א-ת]|(?:איך|מה|מתי|איפה|מי|למה|אם|אותי|אותנו)(?=\s|$))/i;
+
 // "remember that …" / "תזכור ש…" → the fact, or null.
 export function parseRemember(text) {
   const t = text.trim();
-  const m = /^(?:please\s+)?remember\s+(?:that\s+)?(.+)$/i.exec(t) || /^(?:בבקשה\s+)?(?:תזכור|זכור|תזכרי)\s+(?:ש|כי\s+)?(.+)$/.exec(t);
-  return m ? m[1].trim() : null;
+  const en = /^(?:please\s+)?remember\s+(that\s+)?(.+)$/is.exec(t);
+  const he = !en && /^(?:בבקשה\s+)?(?:תזכור|זכור|תזכרי)\s+(.+)$/s.exec(t);
+  const said = (en ? en[2] : he?.[1])?.trim();
+  // "remember that when I…" is a fact; "remember when…" isn't.
+  if (!said || NOT_A_FACT.test(en?.[1] ? said.replace(/^\S+/, '') : said)) return null;
+  return en ? said : withoutThat(said);
 }
 
 // "remember everywhere that …" / "תזכור בכל מקום ש…": for all of Cortex, not just the open project.
 export function splitEverywhere(fact) {
   const m = /^(?:everywhere|in (?:all|every) projects?)(?:,?\s+not (?:only|just) (?:in )?this project)?[\s:,]+(?:that\s+)?(.+)$/i.exec(fact)
-    || /^(?:בכל מקום|בכל הפרויקטים)(?:,?\s+לא רק בפרויקט הזה)?[\s:,]+(?:ש(?=\S)|כי\s+)?(.+)$/.exec(fact);
-  return m ? { fact: m[1].trim(), everywhere: true } : { fact, everywhere: false };
+    || /^(?:בכל מקום|בכל הפרויקטים)(?:,?\s+לא רק בפרויקט הזה)?[\s:,]+(.+)$/.exec(fact);
+  return m ? { fact: withoutThat(m[1].trim()), everywhere: true } : { fact, everywhere: false };
 }

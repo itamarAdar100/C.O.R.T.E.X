@@ -35,3 +35,18 @@ test('without a Windows voice every sentence still gets all Edge tries', async (
   assert.equal(await t.speak({}, 'שלום'), 'edge');
   assert.deepEqual(t.log, ['edge 3', 'windows', 'edge 3']);
 });
+
+test('sentences nobody waits for any more do not hold up the next answer', async () => {
+  const made = [];
+  let free;
+  const speak = withFallback(async (_c, text) => { made.push(text); if (text === 'one') await new Promise((r) => { free = r; }); return text; }, async () => 'windows');
+  let turn = 1;
+  const old = ['one', 'two', 'three'].map((s) => speak({}, s, () => turn === 1));
+  await new Promise((r) => setTimeout(r));
+  turn = 2;
+  const next = speak({}, 'new');
+  free();
+  assert.deepEqual(await Promise.all(old), ['one', null, null]);
+  assert.equal(await next, 'new');
+  assert.deepEqual(made, ['one', 'new']);
+});

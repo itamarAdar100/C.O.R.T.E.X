@@ -146,3 +146,20 @@ test('nothing in the settings can be changed while Cortex uses the screen', asyn
   await handler(e, 'load');
   assert.deepEqual(done, ['load']);
 });
+
+test('"Always this chat" does not go along to another conversation', () => {
+  const t = setup();
+  const p = { id: 'p', name: 'P' };
+  let now = 'a';
+  let reset = 0;
+  Object.assign(t.s.app, {
+    projects: { active: p, get: () => p, list: () => [p] },
+    chats: { current: () => ({ id: now }), open: (_p, id) => { now = id; } },
+    pilot: { newConversation: () => { reset++; } },
+    interrupt() {}, openProject() {}, showChat() {},
+  });
+  t.s.ops.openChat('p', 'a');
+  assert.equal(reset, 0); // the same one
+  t.s.ops.openChat('p', 'b');
+  assert.equal(reset, 1);
+});
