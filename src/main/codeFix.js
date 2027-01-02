@@ -17,7 +17,7 @@ const LEFT_OUT = new Set(['node_modules', '.git', 'dist', 'out', '.claude']);
 // Files that hold the approval step, the permissions, the settings or this loop. The same goes for any other file
 // that mentions them (see locked()), and for everything outside src.
 const LOCKED = new Set([
-  'main/guard.js', 'main/outbound.js', 'main/improve.js', 'main/codeFix.js', 'main/config.js', 'main/settings.js', 'main/main.js', 'main/agent.js',
+  'main/guard.js', 'main/outbound.js', 'main/approvals.js', 'main/improve.js', 'main/codeFix.js', 'main/config.js', 'main/settings.js', 'main/main.js', 'main/agent.js',
   'main/skills.js', 'main/memoryKeeper.js', 'main/files.js', 'preload.cjs', 'settings-preload.cjs', 'renderer/app.js', 'renderer/settings.js', 'renderer/settings.html', 'renderer/index.html',
 ].map((f) => `src/${f}`));
 const SENSITIVE = /approv|outbound|\bguard\b|permission|canUseTool|improver?\b/i;

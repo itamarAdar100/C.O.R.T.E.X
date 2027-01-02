@@ -74,7 +74,9 @@ goal, steps, open questions, and the very next action.
 };
 
 export class ProjectManager {
-  constructor(cfg, saveActive) {
+  // onNewFolder(dir): a project is about to be made there.
+  constructor(cfg, saveActive, onNewFolder) {
+    this.onNewFolder = onNewFolder;
     this.cfg = cfg;
     this.root = cfg.projects.root;
     this.saveActive = saveActive;
@@ -117,6 +119,7 @@ export class ProjectManager {
       id = `${slugify(name)}-${i}`;
       dir = path.join(this.root, id);
     }
+    this.onNewFolder?.(dir);
     const created = new Date().toISOString().slice(0, 10);
     const meta = { id, name, description, created };
     fs.mkdirSync(path.join(dir, '.cortex'), { recursive: true });

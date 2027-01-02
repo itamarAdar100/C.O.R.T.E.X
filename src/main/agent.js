@@ -63,8 +63,8 @@ export const PLAIN_TOOLS = ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'NotebookEd
 export const isClaude = (m) => m.type === 'claude' || m.service === 'anthropic';
 
 export class CortexAgent {
-  // getContext() -> { cwd, prompt, project, chat }: the current project's folder, the memory/project text for the
-  // instructions, its id, and the conversation to continue. Without a chat (an agent) it keeps its own, one per project.
+  // getContext() -> { cwd, prompt, project, projectDir, chat }: the folder to work in, the memory/project text for the
+  // instructions, the open project's id and folder, and the conversation to continue. Without a chat (an agent) it keeps its own, one per project.
   // sessionOptions(): only for the agents Cortex manages (agents.js), instead of Cortex's own instructions, model and tools.
   // bridge: runs Claude Code on models that need it (modelBridge.js).
   constructor(cfg, { cortexServer, askApproval, getContext, sessionOptions, bridge }) {
@@ -103,13 +103,14 @@ export class CortexAgent {
     this.abort?.abort();
   }
 
-  async #canUseTool(chat, toolName, input, { signal }) {
+  async #canUseTool(chat, folder, toolName, input, { signal }) {
     const c = this.cfg.claude;
     const outbound = c.approvalMode !== 'auto' && !!this.cfg.outbound?.asks(toolName, input, chat.sites);
-    if (!outbound && (c.approvalMode === 'auto' || c.autoAllowTools.includes(toolName) || ASKS_ITSELF.has(toolName) || chat.allow.has(toolName))) {
+    if (!outbound && (c.approvalMode === 'auto' || c.autoAllowTools.includes(toolName) || ASKS_ITSELF.has(toolName) || chat.allow.has(toolName)
+      || this.cfg.approvals?.allows(folder, toolName, input))) {
       return { behavior: 'allow', updatedInput: input };
     }
-    const answer = await this.askApproval({ toolName, input, outbound }, signal);
+    const answer = await this.askApproval({ toolName, input, outbound, folder }, signal);
     if (answer === 'always') {
       if (outbound) chat.sites.add(Outbound.site(toolName, input));
       else chat.allow.add(toolName);
@@ -198,7 +199,7 @@ export class CortexAgent {
           resume,
           includePartialMessages: true,
           permissionMode: 'default',
-          canUseTool: (name, input, opts) => this.#canUseTool(chat, name, input, opts),
+          canUseTool: (name, input, opts) => this.#canUseTool(chat, ctx.projectDir, name, input, opts),
           hooks: joinHooks(guardHooks(this.cfg.guard), outboundHooks(this.cfg.outbound, { sites: chat.sites, on: () => c.approvalMode !== 'auto' })),
           // Claude Code's own instructions are long and written for Claude.
           systemPrompt: foreign

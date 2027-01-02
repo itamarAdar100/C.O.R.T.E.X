@@ -23,6 +23,7 @@ import { MemoryKeeper, looksSecret } from './memoryKeeper.js';
 import { Improver } from './improve.js';
 import { CodeFixer } from './codeFix.js';
 import { VOICE_PROMPT } from './agent.js';
+import { ProjectApprovals } from './approvals.js';
 import { ProjectManager, projectTools, parseProjectCommand, parseRemember, splitEverywhere } from './projects.js';
 import { SettingsWindow, instructionsBlock, parseSettingsCommand } from './settings.js';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
@@ -291,18 +292,40 @@ function queueSpeech(sentence) {
 
 // once: there is no "always" for this one.
 // agent: the name of the agent that asks, if it isn't Cortex itself.
-// outbound: an address that could carry something out (outbound.js).
-// leaves: the online model that would get something you told a local one.
-function askApproval({ toolName, input, once, agent, outbound, leaves }, signal) {
+// outbound: an address that could carry something out (outbound.js). Never allowed for a whole project.
+// leaves: the online model that would get something you told a local one. Never allowed for a whole project either.
+// folder: of the project it is for. "Always in this project" is offered only while that project is the open one.
+function askApproval({ toolName, input, once, agent, outbound, leaves, folder }, signal) {
+  const forProject = !once && !outbound && !leaves && !!folder && folder === projects.active?.dir && cfg.approvals.offers(folder, toolName, input);
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve('deny'); // stopped before it could ask
     const id = ++approvalSeq;
     const card = { id, toolName, once: !!once, agent, outbound: !!outbound, leaves, input: approvalText(toolName, input) };
-    pendingApprovals.set(id, { resolve, card });
+    const project = forProject ? projects.active : null;
+    pendingApprovals.set(id, {
+      card,
+      project,
+      resolve: (answer) => {
+        if (answer !== 'project') return resolve(answer);
+        if (!forProject) return resolve('deny');
+        try {
+          cfg.approvals.add(folder, toolName);
+        } catch (err) {
+          send('agent:error', { message: `This counts only until Cortex closes, as it could not be saved: ${err.message}`, soft: true });
+        }
+        resolve('allow');
+      },
+    });
     signal?.addEventListener('abort', () => endApproval(id), { once: true });
     if (!panelOpen) setPanel(true, { focus: false });
-    send('approval:request', card);
+    showCard(pendingApprovals.get(id));
   });
+}
+
+// "Always in this project" is left out while another project is open, as it would mean the wrong one.
+function showCard({ card, project }, again = false) {
+  const open = project && project.dir === projects.active?.dir;
+  send('approval:request', { ...card, project: open ? projects.active.name : null, again });
 }
 
 // What asked was stopped: the answer is no, and the card can't be used any more.
@@ -356,7 +379,7 @@ function openProject(p) {
 // Shows the current conversation in the panel. stopped: whatever Cortex was doing was interrupted for it.
 function showChat(stopped = false) {
   send('chat:show', { messages: chats.current().messages, stopped });
-  for (const { card } of pendingApprovals.values()) send('approval:request', { ...card, again: true }); // still waiting for you
+  for (const p of pendingApprovals.values()) showCard(p, true); // still waiting for you
 }
 
 function saveBrain(id) {
@@ -670,6 +693,10 @@ function registerIpc() {
 
 app.whenReady().then(() => {
   cfg = loadConfig({ userDataDir: app.getPath('userData'), appDir: APP_DIR, documentsDir: app.getPath('documents') });
+  const lock = safeStorage.isEncryptionAvailable()
+    ? { seal: (t) => safeStorage.encryptString(t), open: (b) => safeStorage.decryptString(b) }
+    : { seal: (t) => Buffer.from(t), open: (b) => b.toString() };
+  cfg.approvals = new ProjectApprovals({ dir: app.getPath('userData'), lock });
 
   // Allow the orb to use the microphone; deny everything else.
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'media'));
@@ -697,9 +724,10 @@ app.whenReady().then(() => {
   pilot = new ControlAgent(cfg, {
     control,
     askApproval,
+    projectDir: () => projects.active?.dir,
     onStep: ({ name, input: i }) => send('agent:tool', { name: `mcp__cortex__${name}`, detail: summarizeInput(`mcp__cortex__${name}`, i) }),
   });
-  projects = new ProjectManager(cfg, (id) => saveTopLevel(cfg, { project: id }));
+  projects = new ProjectManager(cfg, (id) => saveTopLevel(cfg, { project: id }), (dir) => cfg.approvals.forget(dir));
   chats = new ChatStore(projects);
   memory = new MemoryStore(path.join(app.getPath('userData'), 'memory'), projects);
 
@@ -711,6 +739,7 @@ app.whenReady().then(() => {
   const getContext = (modelId) => ({
     cwd: projects.active?.dir || cfg.claude.workspace,
     project: projects.active?.id || '',
+    projectDir: projects.active?.dir,
     chat: modelId ? chats.current() : null, // agents have their own
     prompt: memory.promptBlock() + projects.promptBlock({ readsFolder: !modelId || brains.handsOn })
       + (modelId ? team.promptBlock({ handsOn: brains.handsOn, skills: skills.list().filter((s) => s.on), connections: connections.names }) : '')
@@ -720,9 +749,7 @@ app.whenReady().then(() => {
   skills = new Skills(cfg, { onChange: () => improver.skillsChanged() });
   improver = new Improver(cfg, {
     dir: path.join(app.getPath('userData'), 'improve'),
-    lock: safeStorage.isEncryptionAvailable()
-      ? { seal: (t) => safeStorage.encryptString(t), open: (b) => safeStorage.decryptString(b) }
-      : { seal: (t) => Buffer.from(t), open: (b) => b.toString() },
+    lock,
     ask: async (q) => brains.ask(q),
     // Without the open project: a rule counts everywhere.
     context: (rules) => `${VOICE_PROMPT}\n${memory.promptBlock(4000, null)}${rules}${instructionsBlock(cfg.instructions)}`,

@@ -266,7 +266,7 @@ const APPROVAL_TITLE = {
   mcp__cortex__act: '<b>Go ahead</b> with this step?',
 };
 
-api.onApproval(({ id, toolName, input, once, agent, outbound, leaves, again }) => {
+api.onApproval(({ id, toolName, input, once, agent, outbound, leaves, project, again }) => {
   document.getElementById(`approval-${id}`)?.remove(); // shown again after another conversation was opened
   const label = toolName.replace(/^mcp__cortex__/, 'Screen control: ').replace(/^mcp__([^_]+)__/, '$1: ');
   const el = addEl('approval', `
@@ -275,6 +275,7 @@ api.onApproval(({ id, toolName, input, once, agent, outbound, leaves, again }) =
     <div class="row">
       <button class="yes" data-a="allow">Allow</button>
       ${once ? '' : `<button data-a="always">${outbound ? 'Always this site' : 'Always this chat'}</button>`}
+      ${project ? `<button data-a="project" title="${escapeHtml(project)}">Always in this project</button>` : ''}
       <button class="no" data-a="deny">Deny</button>
     </div>`, 'ltr');
   el.id = `approval-${id}`;

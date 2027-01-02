@@ -399,8 +399,9 @@ export class LiveAgent {
     if (blocked) return blocked;
     const c = this.cfg.claude;
     const outbound = c.approvalMode !== 'auto' && !!this.cfg.outbound?.asks(fullName, args, this.chat.sites);
-    if (outbound || !(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || ASKS_ITSELF.has(fullName) || this.chat.allow.has(fullName))) {
-      const answer = await this.askApproval({ toolName: fullName, input: args, outbound }, signal);
+    if (outbound || !(c.approvalMode === 'auto' || c.autoAllowTools.includes(fullName) || ASKS_ITSELF.has(fullName) || this.chat.allow.has(fullName)
+      || this.cfg.approvals?.allows(this.chat.project?.dir, fullName, args))) {
+      const answer = await this.askApproval({ toolName: fullName, input: args, outbound, folder: this.chat.project?.dir }, signal);
       if (answer === 'always') (outbound ? this.chat.sites.add(Outbound.site(fullName, args)) : this.chat.allow.add(fullName));
       if (answer !== 'allow' && answer !== 'always') return 'The user declined this action.';
     }
