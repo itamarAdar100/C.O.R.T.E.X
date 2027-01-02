@@ -18,7 +18,7 @@ const LEFT_OUT = new Set(['node_modules', '.git', 'dist', 'out', '.claude']);
 // that mentions them (see locked()), and for everything outside src.
 const LOCKED = new Set([
   'main/guard.js', 'main/outbound.js', 'main/approvals.js', 'main/improve.js', 'main/codeFix.js', 'main/config.js', 'main/settings.js', 'main/main.js', 'main/agent.js',
-  'main/skills.js', 'main/memoryKeeper.js', 'main/files.js', 'preload.cjs', 'settings-preload.cjs', 'renderer/app.js', 'renderer/settings.js', 'renderer/settings.html', 'renderer/index.html',
+  'main/chatgpt.js', 'main/skills.js', 'main/memoryKeeper.js', 'main/files.js', 'preload.cjs', 'settings-preload.cjs', 'renderer/app.js', 'renderer/settings.js', 'renderer/settings.html', 'renderer/index.html',
 ].map((f) => `src/${f}`));
 const SENSITIVE = /approv|outbound|\bguard\b|permission|canUseTool|improver?\b/i;
 
@@ -52,7 +52,9 @@ const inside = (dir, p) => { const rel = path.relative(dir, p); return !rel.star
 
 export class CodeFixer {
   // appDir: the program. node: the program that runs the tests (Electron itself, as Node).
-  constructor(cfg, { appDir, node = process.execPath, ask }) {
+  // bridge: see CortexAgent.
+  constructor(cfg, { appDir, node = process.execPath, ask, bridge }) {
+    this.bridge = bridge;
     this.cfg = cfg;
     this.appDir = appDir;
     this.node = node;
@@ -128,13 +130,15 @@ export class CodeFixer {
         || path.isAbsolute(String(input?.glob || '')) || String(input?.glob || '').includes('..');
       return outside ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'You can only read this folder.' } } : {};
     };
+    const gpt = this.cfg.gpt?.worker;
+    const other = gpt && await this.bridge.open(gpt, { effort: 'medium' });
     const q = query({
       prompt,
       options: {
-        abortController: abort, cwd, model: this.cfg.claude.model, effort: 'medium', systemPrompt: system, maxTurns: 40,
+        abortController: abort, cwd, model: other?.model || this.cfg.claude.model, ...(other ? {} : { effort: 'medium' }), systemPrompt: system, maxTurns: 40,
         tools: ['Read', 'Glob', 'Grep'], allowedTools: ['Read', 'Glob', 'Grep'], settingSources: [], strictMcpConfig: true, persistSession: false,
         hooks: { PreToolUse: [{ hooks: [only] }] },
-        outputFormat: { type: 'json_schema', schema }, env: claudeEnv(this.cfg),
+        outputFormat: { type: 'json_schema', schema }, env: { ...claudeEnv(this.cfg), ...other?.env },
       },
     });
     for await (const msg of q) {

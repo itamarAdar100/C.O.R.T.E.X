@@ -206,6 +206,36 @@ function addModel() {
     h('p.help', {}, 'The key stays on this PC. Its service may charge you for what you use.'));
 }
 
+// ChatGPT: signing in with your own plan, and its models.
+let signingIn = ''; // why it didn't work last time
+async function chatgptSignIn() {
+  signingIn = '';
+  call('chatgptSignIn').then(() => toast('Signed in to ChatGPT'), (err) => { signingIn = err.message; }).finally(render);
+}
+function chatgpt() {
+  const g = S.chatgpt;
+  const signIn = (label) => h('button.btn.main', { k: 'gpt-in', onclick: chatgptSignIn }, label);
+  if (g.waiting) {
+    return h('div.detail', {}, h('div.line.add', {}, h('p.help', { role: 'status' }, 'Finish signing in on the page that opened in your browser.'), h('span.spacer'),
+      h('button.btn', { k: 'gpt-cancel', onclick: () => call('chatgptCancel') }, 'Cancel')));
+  }
+  const problem = signingIn && h('p.msg-line.bad', { role: 'alert' }, signingIn);
+  if (!g.signedIn) {
+    return h('div.detail', {}, h('div.line.add', {}, signIn('Continue with ChatGPT')), problem,
+      h('p.help', {}, 'Runs Cortex on your own ChatGPT plan instead of a Claude subscription. You sign in on OpenAI’s page in your browser, and what you use counts toward your plan’s limits.'));
+  }
+  return [
+    h('div.list', {},
+      row(g.email ? `Signed in as ${g.email}` : 'Signed in', g.ended ? 'This sign-in has ended.' : 'What Cortex uses counts toward your ChatGPT plan’s limits.',
+        h('div.line', {}, g.ended ? signIn('Sign in again') : h('button.btn', { onclick: () => call('link', 'chatgptUsage') }, 'See usage'),
+          h('button.btn.danger', { k: 'gpt-out', onclick: () => apply('chatgptSignOut') }, 'Sign out'))),
+      row('Cortex runs on', 'Also decides who runs your agents, memory, self-improvement and control of the screen.',
+        select('run-on', [['claude', 'Claude'], ['chatgpt', 'ChatGPT']], S.subscription, (v) => apply('runOn', v)), 'run-on'),
+      S.models.filter((m) => m.type === 'chatgpt').map(modelRow)),
+    problem,
+  ];
+}
+
 const PAGES = {
   models: {
     label: 'Models',
@@ -215,7 +245,7 @@ const PAGES = {
       return [
         head('Models', 'Check the models you want to switch between. They appear in the panel’s model list and when you say “switch to …”.'),
         h('h2', {}, 'Claude and Gemini'),
-        h('div.list', {}, S.models.filter((m) => m.type !== 'ollama' && m.type !== 'custom').flatMap((m) => [
+        h('div.list', {}, S.models.filter((m) => m.type === 'claude' || m.type === 'live').flatMap((m) => [
           modelRow(m),
           m.type === 'live' && keyBox('div.sub', 'gemini', {
             title: 'Gemini API key',
@@ -223,6 +253,8 @@ const PAGES = {
             note: 'It opens in your browser. On the free tier, Google may use your conversations to improve its products.',
           }),
         ])),
+        h('h2', {}, 'ChatGPT'),
+        chatgpt(),
         h('h2', {}, 'Your own models'),
         S.models.some((m) => m.type === 'custom') && h('div.list.add', {}, S.models.filter((m) => m.type === 'custom').map(modelRow)),
         addModel(),
@@ -232,7 +264,7 @@ const PAGES = {
           h('button.btn.link', { onclick: () => call('link', 'ollama') }, 'Find more models'), ' or ',
           h('button.btn.link', { k: 'refresh', onclick: async () => { await call('load'); render(); toast('List refreshed'); } }, 'refresh the list'), '.'),
         h('h2', {}, 'Thinking'),
-        h('div.list', {}, setSelect('claude.effort', 'How hard Claude thinks', 'Less thinking answers sooner.',
+        h('div.list', {}, setSelect('claude.effort', 'How hard Claude and ChatGPT think', 'Less thinking answers sooner.',
           [['low', 'Low: fastest'], ['medium', 'Medium'], ['high', 'High: thinks longest']])),
       ];
     },
@@ -303,7 +335,7 @@ const PAGES = {
             S.agents.map((a) => h('button.pick', { k: `a-${a.id}`, 'aria-current': a.id === agentId, onclick: () => go(a.id) },
               h('span', { dir: 'auto' }, a.name), a.fixed && h('span.tag', {}, 'Default')))),
           agentId === 'new' ? newAgent() : agentDetail(S.agents.find((a) => a.id === agentId))),
-        h('p.help', {}, 'Agents on a Claude model use your Claude subscription. Add other models in Models. Agents ask before changing files or running commands, unless you turned that off in Computer control.'),
+        h('p.help', {}, 'Agents on a Claude or ChatGPT model use that subscription. Add other models in Models. Agents ask before changing files or running commands, unless you turned that off in Computer control.'),
       ];
     },
   },
@@ -636,7 +668,7 @@ function agentFields(a) {
 
 // '' = Cortex picks.
 function agentModel(value, onchange) {
-  const kind = { claude: '', ollama: ' (on this PC)', custom: ' (your own)' };
+  const kind = { claude: '', chatgpt: '', ollama: ' (on this PC)', custom: ' (your own)' };
   const options = [['', 'Cortex picks'], ...S.agentModels.map((m) => [m.id, m.label + kind[m.type]])];
   if (value && !options.some(([id]) => id === value)) options.push([value, `${value} (not available)`]);
   return h('select.ctx-select.select', { id: 'a-model', onchange: (e) => onchange?.(options[e.target.selectedIndex][0]) },
@@ -1022,6 +1054,11 @@ $('close').addEventListener('click', close);
 window.addEventListener('keydown', (e) => e.key === 'Escape' && close());
 window.addEventListener('pagehide', flush);
 api.onShow(show);
+api.onChatgpt(async () => {
+  if (!S || writing()) return;
+  await call('load');
+  if (!writing()) render();
+});
 
 // Something may have changed meanwhile, by voice or in the panel. Never redraw over text being written.
 const writing = () => unsaved.size || document.querySelector('.confirm')

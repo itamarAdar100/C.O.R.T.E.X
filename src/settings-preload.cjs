@@ -6,5 +6,6 @@ contextBridge.exposeInMainWorld('cortexSettings', {
   onAgents: (fn) => ipcRenderer.on('settings:agents', (_e, agents) => fn(agents)),
   onImprove: (fn) => ipcRenderer.on('settings:improve', (_e, state) => fn(state)),
   onConnections: (fn) => ipcRenderer.on('settings:connections', (_e, connections) => fn(connections)),
+  onChatgpt: (fn) => ipcRenderer.on('settings:chatgpt', () => fn()),
   onShow: (fn) => ipcRenderer.on('settings:show', (_e, section) => fn(section)),
 });

@@ -5,6 +5,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import http from 'node:http';
 
+const PLAN_API = 'https://api.openai.com/v1/responses'; // the only address where a ChatGPT plan counts (chatgpt.js)
+
 // Services that offer OpenAI's chat API. key / name: how to recognise them, so that nobody has to pick one.
 export const SERVICES = {
   anthropic: { label: 'Anthropic', url: 'https://api.anthropic.com', key: /^sk-ant-/, name: /^claude-/ },
@@ -132,6 +134,35 @@ export function toOllama({ messages, tools }) {
   };
 }
 
+// The same for OpenAI's Responses API, which ChatGPT plans use. Nothing is stored there, so the model's own (encrypted)
+// reasoning goes back with each of its tool calls.
+export function toResponses({ messages, tools, tool_choice: choice, response_format: format }) {
+  const input = [];
+  let instructions;
+  for (const m of messages) {
+    if (m.role === 'system') instructions = m.content;
+    else if (m.role === 'tool') input.push({ type: 'function_call_output', call_id: m.tool_call_id, output: m.content });
+    else if (m.role === 'user') {
+      input.push({
+        role: 'user',
+        content: typeof m.content === 'string' ? m.content
+          : m.content.map((p) => (p.type === 'image_url' ? { type: 'input_image', image_url: p.image_url.url } : { type: 'input_text', text: p.text })),
+      });
+    } else {
+      if (m.content) input.push({ role: 'assistant', content: m.content });
+      input.push(...(m.reasoning_details || []));
+      for (const c of m.tool_calls || []) input.push({ type: 'function_call', call_id: c.id, name: c.function.name, arguments: c.function.arguments });
+    }
+  }
+  return {
+    ...(instructions ? { instructions } : {}),
+    input,
+    ...(tools ? { tools: tools.map((t) => ({ type: 'function', ...t.function, strict: false })) } : {}),
+    ...(choice ? { tool_choice: choice.function ? { type: 'function', name: choice.function.name } : choice } : {}),
+    ...(format ? { text: { format: { type: 'json_schema', strict: false, ...format.json_schema } } } : {}),
+  };
+}
+
 // ---------- The answer -> Anthropic ----------
 
 async function* lines(stream) {
@@ -199,6 +230,51 @@ async function* readOllama(stream) {
     if (chunk.done) last = chunk;
   }
   yield { calls, stop: last.done_reason, usage: { input: last.prompt_eval_count, output: last.eval_count } };
+}
+
+// What OpenAI says about a ChatGPT plan, in words that help. final: trying again won't change it.
+function planError(status, error) {
+  const code = error?.code || error?.type || '';
+  const said = error?.message || code || `error ${status}`;
+  const known = {
+    subscription_sharing_usage_limit_exceeded: [429, 'You reached the usage limit of your ChatGPT plan. See https://chatgpt.com/settings/usage, or switch to another model.'],
+    subscription_sharing_user_not_eligible: [403, 'OpenAI does not allow this ChatGPT account to use its plan in Cortex.'],
+    subscription_sharing_invalid_user: [401, 'Your ChatGPT sign-in has ended. Sign in again in Settings > Models.'],
+  }[code];
+  const err = new ServiceError(known?.[0] || status, known?.[1] || `ChatGPT answered: ${said}`);
+  err.final = !!known;
+  return err;
+}
+
+// The first part is only { started }, as soon as OpenAI begins to answer. A refusal comes before it.
+async function* readResponses(stream) {
+  const calls = [];
+  const details = [];
+  let started = false;
+  for await (const line of lines(stream)) {
+    const data = /^data:\s*(.*)$/.exec(line.trim())?.[1];
+    if (!data || data === '[DONE]') continue;
+    const e = JSON.parse(data);
+    if (e.type === 'error') throw planError(500, e.error || e);
+    if (e.type === 'response.failed') throw planError(500, e.response?.error);
+    if (/^response\.(?:created|queued|in_progress)$/.test(e.type)) continue;
+    if (!started) yield { started: true };
+    started = true;
+    if (e.type === 'response.output_text.delta' || e.type === 'response.refusal.delta') {
+      if (e.delta) yield { text: e.delta };
+    } else if (e.type === 'response.output_item.done') {
+      const { item } = e;
+      if (item.type === 'function_call') calls.push({ id: item.call_id, name: item.name, args: item.arguments });
+      else if (item.type === 'reasoning' && item.encrypted_content) details.push({ type: 'reasoning', id: item.id, summary: item.summary || [], encrypted_content: item.encrypted_content });
+    } else if (e.type === 'response.completed' || e.type === 'response.incomplete') {
+      if (details.length && calls[0]) calls[0].details = details;
+      const usage = e.response?.usage;
+      const cut = e.type === 'response.incomplete';
+      yield { calls: cut ? [] : calls, stop: cut ? 'length' : 'stop', usage: usage && { input: usage.input_tokens, output: usage.output_tokens } };
+      return;
+    }
+  }
+  throw new ServiceError(502, 'The answer from ChatGPT was cut off.');
 }
 
 // Turns the parts into the events of Anthropic's streaming answer.
@@ -274,22 +350,24 @@ export class ModelBridge {
     this.routes = new Map(); // model id -> what is remembered about it between requests
   }
 
-  // m: a model of type 'custom' or 'ollama'. Returns how to start Claude Code on it.
-  async open(m) {
+  // m: a model of type 'custom', 'ollama' or 'chatgpt'. Returns how to start Claude Code on it.
+  // effort: how hard it should think; only ChatGPT models that say they know this level get it.
+  async open(m, { effort } = {}) {
     this.server ||= new Promise((resolve, reject) => {
       const server = http.createServer((req, res) => this.#serve(req, res));
       server.on('error', reject);
       server.listen(0, '127.0.0.1', () => { server.unref(); resolve(server); });
     });
     const { port } = (await this.server).address();
-    const old = this.routes.get(m.id);
-    this.routes.set(m.id, { calls: old?.calls || new Map(), reasoning: old?.reasoning, model: m });
+    const id = m.type === 'chatgpt' ? `${m.id}~${effort || ''}` : m.id;
+    const old = this.routes.get(id);
+    this.routes.set(id, { calls: old?.calls || new Map(), reasoning: old?.reasoning, model: m, effort });
     const local = m.type === 'ollama';
     const bypass = [process.env.NO_PROXY || process.env.no_proxy, '127.0.0.1'].filter(Boolean).join(',');
     return {
       model: m.model,
       env: {
-        ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}/${this.password}/${encodeURIComponent(m.id)}`,
+        ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}/${this.password}/${encodeURIComponent(id)}`,
         ANTHROPIC_AUTH_TOKEN: this.password, // instead of the Claude login; what counts is the password in the address
         ANTHROPIC_API_KEY: undefined,
         ANTHROPIC_DEFAULT_HAIKU_MODEL: m.model, // small background jobs
@@ -299,7 +377,7 @@ export class ModelBridge {
         ...(m.service === 'anthropic' ? {} : {
           CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',
           CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
-          CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(local ? this.cfg.ollama.agentContext : CLOUD_CONTEXT),
+          CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(local ? this.cfg.ollama.agentContext : m.context || CLOUD_CONTEXT),
           ...(local ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: '8192' } : {}),
         }),
       },
@@ -320,7 +398,7 @@ export class ModelBridge {
     let text = '';
     try {
       const extra = { response_format: { type: 'json_schema', json_schema: { name: 'answer', schema } } };
-      for await (const part of await this.#ask({ model: m, calls: new Map() }, { system, messages: [{ role: 'user', content: prompt }] }, signal, extra)) text += part.text || '';
+      for await (const part of await this.#ask({ model: m, calls: new Map(), effort: 'low' }, { system, messages: [{ role: 'user', content: prompt }] }, signal, extra)) text += part.text || '';
       return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
     } catch (err) {
       if (err instanceof SyntaxError || err.status === 400 || err.status === 422) return null; // it can't answer like this
@@ -333,6 +411,7 @@ export class ModelBridge {
     const m = route.model;
     const key = this.cfg.keys[m.id];
     const chat = toOpenAI(body, route);
+    if (m.type === 'chatgpt') return this.#askPlan(route, toResponses({ ...chat, ...extra }), signal);
     let url;
     let payload;
     if (m.type === 'ollama') {
@@ -348,6 +427,43 @@ export class ModelBridge {
       method: 'POST', signal, headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) }, body: JSON.stringify(payload),
     });
     return m.type === 'ollama' ? readOllama(res.body) : readOpenAI(res.body, route);
+  }
+
+  // The same on your ChatGPT plan.
+  async #askPlan({ model: m, effort }, payload, signal) {
+    const { gpt } = this.cfg;
+    const body = JSON.stringify({
+      model: m.model, ...payload, store: false, stream: true, include: ['reasoning.encrypted_content'],
+      ...(m.efforts?.includes(effort) ? { reasoning: { effort } } : {}),
+    });
+    let token;
+    let res;
+    for (let i = 0; i < 2; i++) {
+      try {
+        token = await gpt.token(token); // the second time: a new one instead of the refused one
+      } catch (err) {
+        throw Object.assign(new ServiceError(err.status || 503, err.message), { final: err.status === 401 });
+      }
+      try {
+        res = await this.fetch(PLAN_API, { method: 'POST', signal, redirect: 'error', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body });
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        throw new ServiceError(503, 'ChatGPT could not be reached.');
+      }
+      if (res.status !== 401) break;
+    }
+    if (!res.ok) {
+      const raw = (await res.text()).replaceAll(token, '***').slice(0, 2000);
+      let error = { message: raw.slice(0, 500) };
+      try {
+        const j = JSON.parse(raw);
+        error = j.error || { message: typeof j.detail === 'string' ? j.detail : raw.slice(0, 500) };
+      } catch { /* not JSON */ }
+      throw planError(res.status, error);
+    }
+    const parts = readResponses(res.body);
+    await parts.next(); // { started }
+    return parts;
   }
 
   async #fetch(m, url, options) {
@@ -400,9 +516,9 @@ export class ModelBridge {
   async #serve(req, res) {
     const abort = new AbortController();
     res.on('close', () => abort.abort());
-    const fail = (status, message) => {
-      // Claude Code would answer a refused key with "sign in to Claude".
-      const code = [401, 403].includes(status) ? 400 : status;
+    const fail = (status, message, final) => {
+      // Claude Code would answer a refused key with "sign in to Claude", and try again for a while after a 429.
+      const code = final || [401, 403].includes(status) ? 400 : status;
       if (!res.headersSent) res.writeHead(code, { 'Content-Type': 'application/json' });
       const type = code === 429 ? 'rate_limit_error' : code >= 500 ? 'api_error' : 'invalid_request_error';
       res.end(JSON.stringify({ type: 'error', error: { type, message } }));
@@ -459,7 +575,7 @@ export class ModelBridge {
     } catch (err) {
       if (abort.signal.aborted) return res.destroy();
       const message = route ? this.#hide(err.message, route.model) : err.message;
-      if (!res.headersSent) return fail(err.status || 500, message);
+      if (!res.headersSent) return fail(err.status || 500, message, err.final);
       res.write(`event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: 'api_error', message } })}\n\n`);
       return res.end();
     } finally {

@@ -36,6 +36,7 @@ const LINKS = {
   gemini: 'https://aistudio.google.com/apikey',
   groq: 'https://console.groq.com/keys',
   ollama: 'https://ollama.com/library',
+  chatgptUsage: 'https://chatgpt.com/settings/usage',
 };
 
 const MAX_INSTRUCTIONS = 4000;
@@ -139,6 +140,11 @@ export class SettingsWindow {
     this.win?.webContents.send('settings:connections', this.app.connections.state());
   }
 
+  // Signed in to ChatGPT or out of it, or its models changed.
+  chatgptChanged() {
+    this.win?.webContents.send('settings:chatgpt');
+  }
+
   minimize() {
     this.win?.minimize();
   }
@@ -160,6 +166,8 @@ export class SettingsWindow {
         .filter((m) => m.type !== 'ollama' || !brains.installed.length || brains.isInstalled(m) || m.id === brains.active.id)
         .map((m) => ({ id: m.id, label: m.label, type: m.type, model: m.model, service: m.type === 'custom' ? SERVICES[m.service]?.label || new URL(m.url).host : '', on: m.id === brains.active.id || !hidden.has(m.id) })),
       keys: { gemini: !!cfg.keys.gemini, groq: !!cfg.keys.groq },
+      subscription: cfg.subscription,
+      chatgpt: cfg.gpt?.state() || { signedIn: false },
       instructions: cfg.instructions,
       maxInstructions: MAX_INSTRUCTIONS,
       project: projects.active?.id || null,
@@ -256,6 +264,31 @@ export class SettingsWindow {
       if (m?.type === 'live' && !cfg.keys.gemini) throw new Error('Gemini needs a key first.');
       if (cfg.hiddenModels.includes(id)) this.ops.model(id, true);
       setBrain(id);
+    },
+
+    // Signing in means: run on this. Unless it is only the old sign-in that ended.
+    chatgptSignIn: async () => {
+      const { gpt } = this.app.cfg;
+      const again = gpt.state().ended;
+      await gpt.signIn();
+      if (!again) this.ops.runOn('chatgpt');
+    },
+    chatgptCancel: () => { this.app.cfg.gpt.cancel(); },
+    chatgptSignOut: async () => {
+      const { cfg, brains } = this.app;
+      if (cfg.subscription === 'chatgpt' || brains.active.type === 'chatgpt') this.ops.runOn('claude');
+      await cfg.gpt.signOut();
+    },
+    // Whose subscription Cortex runs on: what you talk to, and everything it does besides that.
+    runOn: (which) => {
+      const { cfg, brains, pilot, onChange } = this.app;
+      if (!['claude', 'chatgpt'].includes(which)) throw new Error('Unknown subscription.');
+      if (which === 'chatgpt' && !cfg.gpt.signedIn) throw new Error('Sign in to ChatGPT first.');
+      saveTopLevel(cfg, { subscription: which });
+      const m = cfg.gpt.worker || brains.all.find((x) => x.type === 'claude');
+      if (m) this.ops.use(m.id);
+      pilot.restart();
+      onChange();
     },
 
     instructions: (target, text) => {

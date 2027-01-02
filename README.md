@@ -15,6 +15,7 @@
 
   Open a project and Cortex works inside it. You can also open the same folder in Claude Code, and it picks up the same instructions and memory.
 - **Switch brains: Claude or free open-source models.** Say *"switch to Qwen"* / *"תעבור לקלוד"*, type `/model gemma`, or pick one in the panel. Open-source models run free on your PC through [Ollama](https://ollama.com). They can control the screen, and they hand big jobs to your agents, which run on Claude Code. When an agent uses an online model, such as Claude, Cortex asks before it passes on what you told the local one.
+- **Or run it on a ChatGPT plan.** No Claude subscription? In Settings > Models, choose **Continue with ChatGPT** and sign in with your own account. Talking, agents, automatic memory, self-improvement and control of the screen then all run on your plan. You can switch back there at any time.
 - **Add your own models.** In Settings > Models, type a model's name and paste its API key. Cortex works out the service (OpenAI, Google, Anthropic, Groq, OpenRouter, xAI, DeepSeek, Mistral, Moonshot), or asks when it can't. Any other service with an OpenAI-compatible API works through its address. Agents can use these models, and so can Cortex itself.
 - **Agents that Cortex manages.** In Settings > Agents, give an agent a name, a description and notes, in Hebrew or English. Cortex reads the notes and sets the agent up: its instructions, model, folder, and what it may touch. It knows every agent's name and description, and hands each task to the one that suits it, without being told. Choose a model for each agent, or let Cortex pick. **Coder** is there from the start: it is Claude Code itself, and Cortex writes its prompts.
 - **Optional second voice mode: Gemini 4 Live.** Say *"switch to Gemini"* / *"תעבור לג'מיני"* or pick it in the panel. Gemini hears, thinks and talks by itself, so conversation is faster and you can talk over it. Everything you and it say is written live in the panel. It hands files, code and other big jobs to your agents, and their full answer shows in the panel. Claude stays the default.
@@ -29,11 +30,12 @@
 - **Keeps your keys to itself.** Cortex never opens the files with your saved keys and your Claude sign-in, nor searches through a folder that holds them. After it read a web page or anything else from outside, it asks before opening an address that it wrote itself, so you see what the address would carry.
 - **Asks before risky steps.** Commands that change things, file edits and jobs on the screen show an Allow / Always / Deny card. During a job on the screen it asks again before sending, buying or deleting something. Read-only actions run straight away.
 
-## Cost: free except your Claude subscription
+## Cost: free except your Claude or ChatGPT subscription
 
 | Part | Default (free) | Paid upgrade (one setting) |
 |---|---|---|
 | Brain | Your **Claude subscription** through Claude Code's login, or **free local models** in Ollama | `claude.useApiKey: true` + `ANTHROPIC_API_KEY` |
+| Brain, instead of Claude | Your **ChatGPT plan**, through OpenAI's own sign-in for open-source programs. It counts toward your plan's limits. | An OpenAI API key, in Settings > Models |
 | Gemini 4 Live (optional) | Google's **free tier** with a free `GEMINI_API_KEY`. Google may use free-tier conversations to improve its products. | Turn on billing for the key's Google project |
 | Speech to text | **Local Whisper** on your PC, with a model trained on Hebrew for Hebrew (private, offline after a one-time ~3.2 GB download), or **Groq's free tier** if you add a free `GROQ_API_KEY` | `stt.provider: "openai"` or `"elevenlabs"` |
 | Text to speech | **Microsoft Edge neural voices** (Avri / Hila for Hebrew), with a fallback to the built-in Windows voices | `tts.provider: "openai"` or `"elevenlabs"` |
@@ -42,7 +44,7 @@ Even if `ANTHROPIC_API_KEY` is set on your PC, Cortex ignores it by default, so 
 
 Keys you saved in Cortex never reach the commands Claude runs. Keys you set in Windows itself do, as Windows gives those to every program.
 
-**Whose Claude account is used?** Always that of the person who runs Cortex. It uses the Claude Code sign-in of the computer it is on. This repository holds no account and no keys: whoever downloads it signs in with their own subscription and adds their own keys.
+**Whose account is used?** Always that of the person who runs Cortex. It uses the Claude Code sign-in of the computer it is on, or the ChatGPT account signed in to in Settings. This repository holds no account and no keys: whoever downloads it signs in with their own subscription and adds their own keys.
 
 ## Setup (Windows 11)
 
@@ -52,6 +54,7 @@ Keys you saved in Cortex never reach the commands Claude runs. Keys you set in W
    irm https://claude.ai/install.ps1 | iex
    claude        # then type /login and pick your Claude account
    ```
+   **With a ChatGPT plan instead:** skip this step. After step 7, open the settings (tray menu > **Settings…**) and choose **Continue with ChatGPT** in Models.
 3. **Get Cortex and install it** (needs [Git](https://git-scm.com/download/win)):
    ```powershell
    git clone https://github.com/itamarAdar100/C.O.R.T.E.X.git cortex
@@ -104,6 +107,7 @@ The settings screen covers what most people change, and its changes take effect 
 - **Claude Code sub-agents:** define them under `claude.agents`. One example agent, `researcher`, is included.
 - **Models list:** `models` holds the brains with their spoken nicknames (`aliases`), and `brain` is the active one. Any model installed in Ollama shows up automatically, and local models that are not installed are left out. `hiddenModels` lists the ones you unchecked in Settings.
 - **Your own models:** `customModels`. Their keys are in `%APPDATA%\cortex\.env`, as `CUSTOM_…_API_KEY`. Agents and the commands they run never see them.
+- **ChatGPT plan:** `subscription` is `"claude"` (default) or `"chatgpt"`: who runs your agents, memory, self-improvement and control of the screen. The models come from your account; the first one that is checked does those jobs. The sign-in is encrypted in `%APPDATA%\cortex\chatgpt.bin`, and Cortex and its agents can't open it.
 - **Your instructions:** `instructions.all` goes to every model, `instructions.models` adds more for one model.
 - **Claude models:** Opus 5.6 (default), Sonnet 5.6 and Haiku 5.5 are in `models`; say *"switch to Sonnet"* / *"תעבור להייקו"*. They share one conversation. `claude.effort: "low"` answers faster. `claude.model` reads your agents' notes and runs Coder when Cortex picks.
 - **Gemini 4 Live:** `live.voice`, `live.thinkingLevel` (empty is fastest), `live.googleSearch`, and `live.idleMs` (how much quiet ends the conversation).
@@ -148,6 +152,7 @@ I chose **speech-to-text → Claude → text-to-speech** over a speech-to-speech
 | `src/main/connections.js` | Connected services (MCP servers): reads what you paste, tries them, signs in |
 | `src/main/skills.js` | Your skills: adds them from GitHub or files, and stores them as a Claude Code plugin |
 | `src/main/modelBridge.js` | Lets Claude Code run on your own and local models: a translator between API formats, on this PC only |
+| `src/main/chatgpt.js` | Signing in with a ChatGPT plan, its tokens and its models |
 | `src/main/brains.js` | Model list, switching, and "switch to …" command parsing (English and Hebrew) |
 | `src/main/localAgent.js` | Open-source brain: Ollama chat with Cortex's tools |
 | `src/main/liveAgent.js` | Gemini 4 Live brain: realtime connection, live transcript, tools |
@@ -188,7 +193,8 @@ MIT, see [LICENSE](LICENSE). Parts of the computer control come from NVIDIA's NO
 - The two local speech models download once, on first start (about 1.6 GB each), and use about that much graphics memory each. Until the Hebrew one is ready, the general one handles Hebrew. On PCs without a decent GPU, use Groq or `whisper-small`.
 - **Claude Projects on claude.ai:** I couldn't find a public API for creating claude.ai Projects, so Cortex can't make one there automatically. Cortex projects are Claude Code projects instead: the same idea (instructions, memory, files), on your PC, for free.
 - Agents start only when Cortex gives them a task, not on a schedule. Local models without tool support (such as Gemma 3) can't use agents or run them.
-- On models that aren't Claude, agents can't search the web (they can open pages). Cortex still reads the notes with Claude.
+- On models that aren't Claude, agents can't search the web (they can open pages). Cortex reads the notes with Claude, or with ChatGPT when it runs on that.
+- **ChatGPT plans:** OpenAI's sign-in for open-source programs is a preview and decides which accounts may use it. It was tested against a stand-in for OpenAI, not with a real account yet.
 - Small open-source models are much weaker than Claude, especially in Hebrew and with screen control. Each brain keeps its own conversation history.
 - Gemini 4 Live's Hebrew is unproven, and it does not share a conversation history with Claude (long-term memory is shared).
 - There's no wake word yet. Use the hotkey or click the orb.

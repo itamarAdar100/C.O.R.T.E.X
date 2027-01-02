@@ -82,7 +82,7 @@ export class AgentTeam {
     this.getContext = getContext;
     this.onStep = onStep;
     this.onChange = onChange;
-    this.ask = ask || ((q) => new CortexAgent(cfg, {}).askJson(q));
+    this.ask = ask || ((q) => new CortexAgent(cfg, { bridge }).askJson(q));
     this.makeWorker = makeWorker || ((id) => this.#worker(id));
     this.workers = new Map(); // agent id -> its Claude Code session
     this.queues = new Map(); // agent id -> its last job; one job at a time each
@@ -177,8 +177,11 @@ export class AgentTeam {
     const all = this.models();
     const byId = (id) => all.find((m) => m.id === id);
     if (a.model) return byId(a.model) || null;
+    const gpt = this.cfg.gpt?.worker;
+    const picked = byId(this.#setupOf(a)?.model);
+    if (gpt) return picked && picked.type !== 'claude' ? picked : gpt; // Cortex runs on ChatGPT, maybe without any Claude account
     const usual = this.cfg.claude.model;
-    return byId(this.#setupOf(a)?.model) || all.find((m) => m.model === usual && m.type === 'claude') || { id: usual, label: usual, type: 'claude', model: usual };
+    return picked || all.find((m) => m.model === usual && m.type === 'claude') || { id: usual, label: usual, type: 'claude', model: usual };
   }
 
   // Reads the notes, if that is still needed. Throws when Claude can't be reached.
@@ -213,20 +216,22 @@ export class AgentTeam {
   }
 
   async #readNotes(a, signal) {
-    const models = this.models();
-    const kind = { claude: 'Claude, on the subscription', ollama: 'local and free, weaker', custom: 'added by the user, may cost money' };
+    const gpt = this.cfg.gpt?.worker;
+    const models = this.models().filter((m) => !gpt || m.type !== 'claude' || m.id === a.model);
+    const kind = { claude: 'Claude, on the subscription', chatgpt: 'ChatGPT, on the user’s plan', ollama: 'local and free, weaker', custom: 'added by the user, may cost money' };
     const chosen = a.model && (models.find((m) => m.id === a.model)?.label || a.model);
     const out = await this.ask({
       model: this.cfg.claude.model,
       system: SETUP_PROMPT,
       prompt: `Home folder of this PC's user: ${os.homedir()}\nProjects folder: ${this.cfg.projects.root}\n` +
         `Models:\n${models.map((m) => `- ${m.id}: ${m.label} (${kind[m.type]})`).join('\n')}\n` +
+        `${gpt ? `Cortex runs on ChatGPT here. Where your instructions say to pick a Claude model, pick one of ChatGPT; ${gpt.id} is the usual one.\n` : ''}` +
         `${chosen ? `The user chose the model ${chosen} for this agent; that settles it, whatever the notes say.` : 'The user left the model to you.'}\n\n` +
         `<name>${a.name}</name>\n<description>${a.description}</description>\n<notes>\n${a.notes}\n</notes>`,
       schema: setupSchema(models.map((m) => m.id)),
       signal,
     });
-    if (!out?.prompt) throw new Error('Claude gave no answer.');
+    if (!out?.prompt) throw new Error('The model gave no answer.');
     const problems = (out.problems || []).filter(Boolean);
     let folder = String(out.folder || '').trim();
     if (folder && !(path.isAbsolute(folder) && isFolder(folder))) {

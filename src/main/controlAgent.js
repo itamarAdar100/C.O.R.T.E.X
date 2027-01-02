@@ -78,7 +78,9 @@ export const isScreenCommand = (text) => DIRECT.some((re) => re.test(text.trim()
 export class ControlAgent {
   // control: ScreenControl. askApproval: same as for the other agents. onStep({name, input}): shown in the panel.
   // projectDir(): the folder of the open project, if there is one.
-  constructor(cfg, { control, askApproval, onStep, projectDir = () => null }) {
+  // bridge: see CortexAgent.
+  constructor(cfg, { control, askApproval, onStep, bridge, projectDir = () => null }) {
+    this.bridge = bridge;
     this.projectDir = projectDir;
     this.cfg = cfg;
     this.control = control;
@@ -162,15 +164,17 @@ export class ControlAgent {
     ];
   }
 
-  #options() {
+  async #options() {
+    const gpt = this.cfg.gpt?.worker;
+    const other = gpt && await this.bridge.open(gpt, { effort: this.cfg.control.effort });
     const abort = new AbortController();
     const c = this.cfg.control;
     const job = { signal: null };
     return { job, options: {
       abortController: abort,
       cwd: this.cfg.claude.workspace,
-      model: c.model,
-      effort: c.effort,
+      model: other?.model || c.model,
+      ...(other ? {} : { effort: c.effort }),
       systemPrompt: PROMPT,
       tools: [], // none of Claude Code's own tools
       settingSources: [],
@@ -180,16 +184,17 @@ export class ControlAgent {
       // Only Cortex's own tools exist here; they do their own asking.
       canUseTool: async (_name, input) => ({ behavior: 'allow', updatedInput: input }),
       mcpServers: { cortex: createSdkMcpServer({ name: 'cortex', version: '0.4.0', alwaysLoad: true, tools: this.#tools(job) }) },
-      env: claudeEnv(this.cfg),
+      env: { ...claudeEnv(this.cfg), ...other?.env },
     } };
   }
 
   // Starts the next session's process now, so a task does not wait for it.
   prepare() {
     if (this.warm) return;
-    const { job, options } = this.#options();
-    this.warm = startup({ options }).then(
-      (w) => ({ query: (p) => w.query(p), close: () => w.close(), abort: options.abortController, job }),
+    this.warm = this.#options().then(async ({ job, options }) => {
+      const w = await startup({ options });
+      return { query: (p) => w.query(p), close: () => w.close(), abort: options.abortController, job };
+    }).catch(
       (err) => {
         console.warn('[control] could not start ahead of time:', err.message);
         this.warm = null;
@@ -203,7 +208,7 @@ export class ControlAgent {
     const w = await this.warm;
     this.warm = null;
     if (w) return w;
-    const { job, options } = this.#options();
+    const { job, options } = await this.#options();
     return { query: (prompt) => query({ prompt, options }), abort: options.abortController, job };
   }
 

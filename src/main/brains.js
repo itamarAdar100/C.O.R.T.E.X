@@ -57,6 +57,9 @@ export function matchModel(query, models) {
 
 function matchName(q, models) {
   if (!q) return null;
+  const spoken = (s) => wordsOf(s).join(' ');
+  const exact = models.find((m) => namesOf(m).some((n) => spoken(n) === spoken(q)));
+  if (exact) return exact;
   for (const m of models) {
     const names = namesOf(m).map(norm);
     const known = new Set(namesOf(m).flatMap(wordsOf));
@@ -80,14 +83,27 @@ export class Brains {
     this.computerTools = tools;
     this.askApproval = askApproval;
     this.getContext = getContext;
-    this.claude = new CortexAgent(cfg, { cortexServer, askApproval, getContext: getContext && (() => getContext(this.active.id)) });
+    this.claude = new CortexAgent(cfg, { bridge, cortexServer, askApproval, getContext: getContext && (() => getContext(this.active.id)) });
     this.locals = new Map();
-    this.all = [...cfg.models, ...cfg.customModels];
+    this.all = [...cfg.models, ...this.#chatgpt, ...cfg.customModels];
     this.installed = []; // models in Ollama; empty also when Ollama isn't running
     this.active = this.all.find((m) => m.id === cfg.brain)
       // Found in Ollama last time ("qwen3:30b"); refresh() hasn't looked there yet.
       || (/:/.test(cfg.brain || '') ? this.#fromOllama(cfg.brain) : this.all[0]);
     if (!this.all.includes(this.active)) this.all.push(this.active);
+  }
+
+  // Those of your ChatGPT plan, when you are signed in.
+  get #chatgpt() {
+    return this.cfg.gpt?.models || [];
+  }
+
+  // You signed in to ChatGPT or out of it, or it has other models now.
+  chatgptChanged() {
+    this.all = [...this.cfg.models, ...this.#chatgpt, ...this.all.filter((m) => m.type !== 'chatgpt' && !this.cfg.models.includes(m))];
+    const now = this.all.find((m) => m.id === this.active.id);
+    if (now) this.active = now;
+    else this.all.push(this.active); // until you pick another one
   }
 
   #fromOllama(name) {
@@ -116,7 +132,8 @@ export class Brains {
       .filter((name) => !known.has(name) && !known.has(name.replace(/:latest$/, '')))
       .map((name) => this.#fromOllama(name));
     this.installed = installed;
-    this.all = [...this.cfg.models, ...this.cfg.customModels, ...extra];
+    this.cfg.gpt?.refreshModels(); // goes on by itself
+    this.all = [...this.cfg.models, ...this.#chatgpt, ...this.cfg.customModels, ...extra];
     if (!this.all.some((m) => m.id === this.active.id)) this.all.push(this.active);
     return { models: this.models, installed };
   }
@@ -135,14 +152,14 @@ export class Brains {
     this.all = this.all.filter((m) => m.id !== id);
   }
 
-  // The models an agent can run on: Claude, your own, and local ones.
+  // The models an agent can run on: Claude, ChatGPT, your own, and local ones.
   get forAgents() {
     return this.all.filter((m) => m.type !== 'live' && (m.type !== 'ollama' || !this.installed.length || this.isInstalled(m)));
   }
 
   // Does this brain have Claude Code's tools itself?
   get handsOn() {
-    return this.active.type === 'claude' || this.active.type === 'custom';
+    return ['claude', 'chatgpt', 'custom'].includes(this.active.type);
   }
 
   get isLive() {
@@ -163,7 +180,7 @@ export class Brains {
         getContext: this.getContext && (() => this.getContext(id)),
       };
       const { active } = this;
-      if (active.type === 'custom') {
+      if (active.type === 'custom' || active.type === 'chatgpt') {
         agent = new CortexAgent(this.cfg, { ...shared, cortexServer: this.cortexServer, bridge: this.bridge, sessionOptions: () => ({ other: active }) });
       } else agent = this.isLive
         ? new LiveAgent(this.cfg, { ...shared, tools: this.computerTools, emit: this.onLive, switchModel: this.switchModel })
