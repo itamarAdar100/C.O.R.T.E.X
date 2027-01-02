@@ -57,6 +57,9 @@ export const DEFAULTS = {
     { id: 'llama', label: 'Llama 3.2', type: 'ollama', model: 'llama3.2', aliases: ['llama', 'לאמה', 'יאמה'] },
     { id: 'gemini-live', label: 'Gemini 4 Live', type: 'live', model: 'gemini-4-live', aliases: ['gemini', "ג'מיני", "ג'ימיני", 'גמיני', 'גימיני', 'ג׳מיני'] },
   ],
+  // Whose subscription does everything besides talking: your agents, the memory, controlling the screen, self-improvement.
+  // 'claude' | 'chatgpt' (Settings > Models > Continue with ChatGPT). The models of a ChatGPT plan come from your account (chatgpt.js).
+  subscription: 'claude',
   // Unchecked in Settings: ids of models that are left out of the picker and of "switch to …".
   // Models that you install in Ollama later show up by themselves.
   hiddenModels: [],

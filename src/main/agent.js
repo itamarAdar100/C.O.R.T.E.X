@@ -121,6 +121,8 @@ export class CortexAgent {
 
   // One question outside any conversation, with no tools; answers with JSON that fits the schema.
   async askJson({ model, system, prompt, schema, signal }) {
+    const gpt = this.cfg.gpt?.worker;
+    if (gpt) return this.bridge.askJson(gpt, { system, prompt, schema, signal });
     const abort = new AbortController();
     signal?.addEventListener('abort', () => abort.abort());
     const q = query({
@@ -181,8 +183,8 @@ export class CortexAgent {
     const before = (earlier && `[${earlier}]\n`) + notes.map((n) => `[Meanwhile, without you: ${n}]\n`).join('');
 
     try {
-      // A model of your own or a local one: { type: 'custom' | 'ollama', … }.
-      const other = own?.other && await this.bridge.open(own.other);
+      // A model of your own, a local one or one of ChatGPT: { type: 'custom' | 'ollama' | 'chatgpt', … }.
+      const other = own?.other && await this.bridge.open(own.other, { effort: own.effort || c.effort });
       if (abort.signal.aborted) return h.onDone?.({ text: '', aborted: true });
       const foreign = !!own?.other && !isClaude(own.other);
       const instructions = `${own?.append || VOICE_PROMPT}\n${ctx.prompt}`;

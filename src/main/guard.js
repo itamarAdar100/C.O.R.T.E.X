@@ -1,7 +1,7 @@
 // What Cortex may never change by itself, whatever the approval settings are: its own program (with its tests and the
 // approval step), its settings, the self-improvement data, and Claude Code's permission files.
 // Its memory stays open to it. Reading is not blocked for Claude Code's Read, Glob and Grep, except for the files that
-// hold your saved keys and the sign-in to Claude: nothing Cortex does needs those.
+// hold your saved keys and the sign-ins to Claude and ChatGPT: nothing Cortex does needs those.
 // Nor may it search the contents of a folder around them.
 //
 // Every tool call passes here first. File tools name their file, so those are certain. A shell command is only text:
@@ -43,7 +43,7 @@ export class Guard {
     this.open = both(this.path.join(dataDir, 'memory'));
     this.scripts = both(this.path.join(dataDir, 'claude-plugin', 'skills'));
     const claudeDir = env.CLAUDE_CONFIG_DIR || this.path.join(home, '.claude');
-    this.secretFiles = [this.path.join(dataDir, '.env'), this.path.join(appDir, '.env'), this.path.join(claudeDir, '.credentials.json'), this.path.join(home, '.claude.json')];
+    this.secretFiles = [this.path.join(dataDir, '.env'), this.path.join(dataDir, 'chatgpt.bin'), this.path.join(appDir, '.env'), this.path.join(claudeDir, '.credentials.json'), this.path.join(home, '.claude.json')];
     this.secrets = [...new Set(this.secretFiles.flatMap(both))];
   }
 

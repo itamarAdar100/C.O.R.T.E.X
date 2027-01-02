@@ -19,6 +19,7 @@ import { AgentTeam } from './agents.js';
 import { Connections } from './connections.js';
 import { Skills } from './skills.js';
 import { ModelBridge, onThisPc } from './modelBridge.js';
+import { ChatGPT } from './chatgpt.js';
 import { MemoryKeeper, looksSecret } from './memoryKeeper.js';
 import { Improver } from './improve.js';
 import { CodeFixer } from './codeFix.js';
@@ -565,7 +566,7 @@ function registerIpc() {
         const { installed } = await brains.refresh();
         const names = brains.models.map((m) => (m.id === brains.active.id ? `${m.label} (${he ? 'פעיל' : 'active'})` : m.label));
         let reply = he ? `המודלים הזמינים: ${names.join(', ')}.` : `Available models: ${names.join(', ')}.`;
-        if (!installed.length) reply += he ? ' אולמה לא פועל כרגע, אז רק המודלים של קלוד זמינים.' : ' Ollama is not running right now, so only the Claude models are available.';
+        if (!installed.length) reply += he ? ' אולמה לא פועל כרגע, אז המודלים המקומיים לא זמינים.' : ' Ollama is not running right now, so the local models are not available.';
         handlers.onText(reply);
         handlers.onDone({ text: reply });
         send('brain:changed', brains.info());
@@ -697,6 +698,17 @@ app.whenReady().then(() => {
     ? { seal: (t) => safeStorage.encryptString(t), open: (b) => safeStorage.decryptString(b) }
     : { seal: (t) => Buffer.from(t), open: (b) => b.toString() };
   cfg.approvals = new ProjectApprovals({ dir: app.getPath('userData'), lock });
+  cfg.gpt = new ChatGPT(cfg, {
+    dir: app.getPath('userData'),
+    lock,
+    openExternal: (url) => shell.openExternal(url),
+    onChange: () => {
+      brains?.chatgptChanged();
+      if (brains) send('brain:changed', brains.info());
+      settings?.chatgptChanged();
+    },
+  });
+  const bridge = new ModelBridge(cfg);
 
   // Allow the orb to use the microphone; deny everything else.
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'media'));
@@ -722,6 +734,7 @@ app.whenReady().then(() => {
     },
   });
   pilot = new ControlAgent(cfg, {
+    bridge,
     control,
     askApproval,
     projectDir: () => projects.active?.dir,
@@ -756,12 +769,11 @@ app.whenReady().then(() => {
     memory,
     projects,
     skills,
-    coder: new CodeFixer(cfg, { appDir: APP_DIR }),
+    coder: new CodeFixer(cfg, { appDir: APP_DIR, bridge }),
     idle: () => Date.now() - lastUsed > cfg.improve.idleMs && !control.active && !brains.current.busy,
     onNote: (note) => send('improve:note', note),
     onChange: () => settings?.improveChanged(),
   });
-  const bridge = new ModelBridge(cfg);
   connections = new Connections(cfg, { openExternal: (url) => shell.openExternal(url), onChange: () => settings?.connectionsChanged() });
   team = new AgentTeam(cfg, {
     bridge,
